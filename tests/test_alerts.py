@@ -82,7 +82,7 @@ def test_the_morning_digest_leaves_own_work_out(tmp_path):
     import time
     from datetime import datetime
     a = make(tmp_path)
-    a.digest_hour = datetime.fromtimestamp(time.time()).hour
+    a.cfg["digest_hour"] = datetime.fromtimestamp(time.time()).hour
     a.last_digest = 0
     a._maybe_digest([card(13335, ("no_reviewer", 20)), card(2, ("requested", 50))],
                     {"you": 2})

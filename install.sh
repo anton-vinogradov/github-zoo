@@ -44,7 +44,9 @@ $SUDO chown -R "$RUN_USER": "$DIR"
 # What is actually running, for the dashboard footer. deploy.sh writes the same
 # file from a working copy; without this, an install straight from git shows
 # "unknown" and there is no way to tell prod from the repository.
-if [ -d "$DIR/.git" ] && command -v git >/dev/null; then
+# deploy.sh writes it itself and says so: the host's clone would name a commit
+# other than the one that was sent.
+if [ -z "${GZ_KEEP_VERSION:-}" ] && [ -d "$DIR/.git" ] && command -v git >/dev/null; then
   commit="$(git -C "$DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   printf '%s\n%s\n' "$commit" "$(date +%Y-%m-%dT%H:%M:%S%z)" \
     | $SUDO tee "$DIR/VERSION" >/dev/null
@@ -106,6 +108,11 @@ WorkingDirectory=$DIR
 ExecStart=/usr/bin/python3 $DIR/collector/hub.py
 Restart=always
 RestartSec=10
+# The poll loop reports in at least once a minute between polls; silence for
+# this long means it hung or died while the web page kept serving old data.
+# An hour, because one poll through a dead Telegram proxy can take half that.
+WatchdogSec=1h
+NotifyAccess=main
 Environment=PYTHONUNBUFFERED=1
 StateDirectory=github-zoo
 

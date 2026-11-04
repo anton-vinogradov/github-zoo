@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -63,6 +64,21 @@ def read_version() -> dict:
     return {"commit": first.split()[0],
             "dirty": "правки-вне-коммита" in first,
             "deployed": lines[1].strip() if len(lines) > 1 else ""}
+
+
+def notify_systemd(message: str) -> None:
+    """sd_notify without libsystemd; a no-op when not run by systemd."""
+    address = os.environ.get("NOTIFY_SOCKET", "")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(address)
+            sock.sendall(message.encode())
+    except OSError:
+        pass
 
 
 def load_config() -> dict:
@@ -119,6 +135,12 @@ class Board:
             self.snapshot = dict(self.snapshot, polling=True)
         started = time.time()
         error = ""
+        try:
+            # Before anything new can be sent, so what was queued arrives first,
+            # and whether or not GitHub answers this time.
+            self.alerts.drain()
+        except Exception:  # noqa: BLE001 — alerting must not break polling
+            traceback.print_exc()
         try:
             if not self.login:
                 ok, who = self.client.check()
@@ -217,6 +239,10 @@ class Board:
             with self.lock:
                 self.snapshot = dict(self.snapshot, polling=False, error=error,
                                      error_at=time.time(), checked=time.time())
+        try:
+            self.alerts.polling(error, self.snapshot.get("generated") or 0)
+        except Exception:  # noqa: BLE001 — same rule as the alerts above
+            traceback.print_exc()
 
     def summarise(self, items: list[dict]) -> dict:
         """The header counts, with the same own-work rule Telegram uses.
@@ -285,12 +311,25 @@ class Board:
             self.poll_once()
             # Re-read every time: a new interval from the settings page should
             # not need a restart to take hold.
-            self.wake.wait(timeout=int(self.cfg.get("poll_seconds", 300)))
+            deadline = time.monotonic() + int(self.cfg.get("poll_seconds", 300))
+            # The systemd watchdog is fed from this thread and only between
+            # polls: a poll that hangs, or this thread dying, starves it and
+            # gets the service restarted, while the web page alone would keep
+            # serving an ever older board.
+            while not self.wake.is_set() and time.monotonic() < deadline:
+                notify_systemd("WATCHDOG=1")
+                self.wake.wait(timeout=min(60.0, max(0.0, deadline - time.monotonic())))
             self.wake.clear()
 
     def state(self) -> dict:
         with self.lock:
-            return self.snapshot
+            snapshot = self.snapshot
+        # Read live rather than stored with the snapshot: a send can fail after
+        # the snapshot is taken, and a restored one would report the last run.
+        telegram = self.alerts.status()
+        problem = self.alerts.problem(telegram)
+        warnings = (snapshot.get("warnings") or []) + ([problem] if problem else [])
+        return dict(snapshot, telegram=telegram, warnings=warnings)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -374,7 +413,9 @@ class Handler(BaseHTTPRequestHandler):
             state = self.board.state()
             fresh = time.time() - (state.get("generated") or 0) < 3600
             self._send(200 if fresh else 503,
-                       json.dumps({"ok": fresh, "generated": state.get("generated")}).encode(),
+                       json.dumps({"ok": fresh, "generated": state.get("generated"),
+                                   "error": state.get("error") or "",
+                                   "telegram": state.get("telegram")}).encode(),
                        "application/json")
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")

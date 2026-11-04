@@ -53,8 +53,12 @@ tar czf - collector ui index.html settings.html style.css install.sh \
 # shellcheck disable=SC2029
 printf '%s\n' "$commit$dirty" "$stamp" | ssh "$HOST" "cat > '$DIR/VERSION'"
 
-echo "== перезапуск"
-ssh "$HOST" "sudo -n systemctl restart github-zoo && sleep 3 && systemctl is-active github-zoo"
+echo "== юнит и перезапуск"
+# install.sh rather than a bare restart: the unit is generated there and has to
+# match the code — the watchdog it declares is fed by this code and would
+# restart, every hour, a version that does not feed it.
+# shellcheck disable=SC2029
+ssh "$HOST" "sudo -n env GZ_KEEP_VERSION=1 '$DIR/install.sh'"
 
 # A service that starts and a dashboard that answers are different claims.
 port="${GITHUB_ZOO_PORT:-8817}"

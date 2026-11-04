@@ -109,6 +109,15 @@ both numbers rather than looking like it lost eleven. Delivery goes through
 [telegram.sh](https://github.com/fabianonline/telegram.sh), which already holds
 the proxy settings and an offline queue on hosts that need them.
 
+Silence has to mean "nothing happened", not "nothing got through". Every send
+is logged, and a failed one stays on the board as a warning until delivery
+works again; what telegram.sh queued during an outage goes out on the next
+poll. An hour of failed polls — a revoked token, a dead network — is announced,
+and so is the recovery. After three days without a single message
+(`heartbeat_days`) the digest hour brings a short "still here" with the board's
+numbers. And the poll loop feeds the systemd watchdog: a poll that hangs gets
+the service restarted instead of a board that quietly stops moving.
+
 ## Install
 
 On any Linux host with `python3` and systemd:
@@ -146,7 +155,8 @@ GITHUB_ZOO_HOST=user@host ./deploy.sh
 
 Runs the tests, copies the tree, records the deployed commit in `VERSION` —
 shown in the dashboard footer, so prod and repository can never quietly
-disagree — restarts the service and checks the API answers.
+disagree — re-runs `install.sh` on the host, so the systemd unit (and its
+watchdog) always matches the code, and checks the API answers.
 
 ## Cost
 
