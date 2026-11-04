@@ -155,3 +155,17 @@ def test_the_budget_is_remembered_from_the_reply(client, monkeypatch):
     budget = client.budget()
     assert budget["remaining"] == 4321
     assert budget["cost"] == 7
+
+
+def test_an_unchanged_inbox_is_the_same_inbox_not_an_empty_one(client, monkeypatch):
+    """304 has no body. Answering None to it emptied the board's inbox on
+    every poll but the one right after something changed."""
+    calls = responder(monkeypatch, [
+        FakeResponse(b'[{"id": "1"}]', headers={"ETag": 'W/"a"'}),
+        http_error(304),
+    ])
+    first, changed = client.rest("/notifications", conditional=True)
+    again, changed_again = client.rest("/notifications", conditional=True)
+    assert (first, changed) == ([{"id": "1"}], True)
+    assert (again, changed_again) == ([{"id": "1"}], False)
+    assert len(calls) == 2

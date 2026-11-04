@@ -64,6 +64,10 @@ class Client:
         self.timeout = timeout
         self.lock = threading.Lock()
         self.etags: dict[str, str] = {}
+        # A 304 says "same as last time" and carries no body, so the body has
+        # to be kept next to its ETag: without it an unchanged inbox read as
+        # an empty one on every poll but the first after a change.
+        self.etag_payloads: dict[str, object] = {}
         # What the last call learned about the budget, for the dashboard to
         # show and for the poll loop to slow down on.
         self.limit = {"remaining": None, "limit": None, "reset": 0, "cost": 0}
@@ -202,7 +206,8 @@ class Client:
         """GET one REST path. Returns (payload, changed).
 
         With `conditional`, an unchanged resource answers 304 — free, and not
-        counted against the hourly budget — and this returns (None, False).
+        counted against the hourly budget — and this returns the payload of
+        the last full answer with changed=False.
         """
         url = path if path.startswith("http") else f"{API}{path}"
         if params:
@@ -216,10 +221,12 @@ class Client:
         status, resp_headers, raw = self._request("GET", url, None, headers)
         self._note_rest_limit(resp_headers)
         if status == 304:
-            return None, False
+            return self.etag_payloads.get(url), False
+        payload = json.loads(raw or b"null")
         if conditional and resp_headers.get("ETag"):
             self.etags[url] = resp_headers["ETag"]
-        return json.loads(raw or b"null"), True
+            self.etag_payloads[url] = payload
+        return payload, True
 
     def rest_paged(self, path: str, params: dict | None = None,
                    max_pages: int = 10) -> list:

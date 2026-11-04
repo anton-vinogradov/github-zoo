@@ -635,9 +635,9 @@ def notifications(client, include_ci: bool = False) -> list[dict]:
     Conditional: an unchanged inbox answers 304 and costs nothing, which is
     what makes a short poll interval affordable.
     """
-    payload, changed = client.rest("/notifications", conditional=True,
-                                   params={"per_page": "100"})
-    if not changed or not isinstance(payload, list):
+    payload, _changed = client.rest("/notifications", conditional=True,
+                                    params={"per_page": "100"})
+    if not isinstance(payload, list):
         return []
     out = []
     for note in payload:
