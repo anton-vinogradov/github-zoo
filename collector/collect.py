@@ -67,6 +67,16 @@ LIGHT_FIELDS = """
   }
 """
 
+# Running the searches together can exceed GitHub's per-request timeout.
+SEARCH_QUERY = f"""
+query($query: String!) {{
+  search(query: $query, type: ISSUE, first: 100) {{
+    nodes {{ {LIGHT_FIELDS} }}
+  }}
+  rateLimit {{ cost remaining limit resetAt }}
+}}
+"""
+
 # The expensive half: threads and CI, fetched per pull request only on change.
 PR_DETAIL = """
 fragment prDetail on PullRequest {
@@ -146,14 +156,6 @@ def now() -> float:
     return datetime.now(timezone.utc).timestamp()
 
 
-def _search_query(names: list[str]) -> str:
-    parts = [f'  {n}: search(query: ${n}, type: ISSUE, first: 100) {{ '
-             f'issueCount nodes {{ {LIGHT_FIELDS} }} }}' for n in names]
-    args = ", ".join(f"${n}: String!" for n in names)
-    return ("query(" + args + ") {\n" + "\n".join(parts) +
-            "\n  rateLimit { cost remaining limit resetAt }\n}")
-
-
 def search_items(client, login: str, extra: list[str] | None = None,
                  done_days: int = 7) -> dict:
     """Everything that touches `login`: open, plus recently closed.
@@ -168,21 +170,17 @@ def search_items(client, login: str, extra: list[str] | None = None,
     notifications were pointing: a notice about a merged pull request had no
     card to attach to, so it landed in a pile labelled "no card".
     """
-    names = [name for name, _ in SEARCHES]
-    variables = {name: tmpl.format(login=login) for name, tmpl in SEARCHES}
+    searches = {name: tmpl.format(login=login) for name, tmpl in SEARCHES}
     if done_days > 0:
         since = _date_days_ago(done_days)
-        names.append("done")
-        variables["done"] = f"involves:{login} is:closed closed:>={since}"
+        searches["done"] = f"involves:{login} is:closed closed:>={since}"
     for i, query in enumerate(extra or []):
-        key = f"extra{i}"
-        names.append(key)
-        variables[key] = query
+        searches[f"extra{i}"] = query
 
-    data = client.graphql(_search_query(names), variables)
     items: dict[str, dict] = {}
-    for name in names:
-        block = data.get(name) or {}
+    for name, query in searches.items():
+        data = client.graphql(SEARCH_QUERY, {"query": query})
+        block = data.get("search") or {}
         for node in block.get("nodes") or []:
             if not node:
                 continue

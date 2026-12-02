@@ -127,6 +127,36 @@ def test_a_notification_with_no_item_is_returned_not_dropped():
 
 # ---------- light items ----------
 
+def test_separate_searches_merge_matching_cards():
+    filters = []
+    pull = {"__typename": "PullRequest", "number": 2, "repository": {"nameWithOwner": "me/r"}}
+    closed = {"__typename": "Issue", "number": 3, "repository": {"nameWithOwner": "me/r"},
+              "state": "CLOSED"}
+
+    class Client:
+        def graphql(self, query, variables):
+            assert query.count("search(") == 1
+            search = variables["query"]
+            filters.append(search)
+            if search in ("involves:me is:open", "user:me is:open"):
+                return {"search": {"nodes": [pull]}}
+            if "is:closed" in search:
+                return {"search": {"nodes": [closed]}}
+            return {"search": {"nodes": []}}
+
+    items = collect.search_items(Client(), "me")
+
+    assert len(filters) == 5
+    assert filters[:4] == [
+        "involves:me is:open", "user:me is:open", "review-requested:me is:open",
+        "assignee:me is:open",
+    ]
+    assert filters[4].startswith("involves:me is:closed closed:>=")
+    assert {key: item["found_by"] for key, item in items.items()} == {
+        "me/r#2": ["involves", "owner"], "me/r#3": ["done"],
+    }
+
+
 def test_pull_request_from_search():
     node = {
         "__typename": "PullRequest", "id": "PR_1", "number": 13422,
