@@ -14,18 +14,25 @@ github-zoo sorts by obligation instead:
 
 | bucket | meaning |
 | --- | --- |
-| **your move** | nothing happens until you act — an unanswered review comment, a red build on your branch, a review someone asked you for, an issue on your repository nobody replied to |
+| **waiting on you** | someone else moved towards you — an unanswered review thread, a review someone asked you for, changes requested, an issue or reply waiting on your answer |
+| **your work** | your own branch needs attention — a red CI build, or a pull request nobody has picked up for review yet |
 | **waiting on them** | your part is done; only age is worth watching |
-| **done** | merged or closed in the last `done_days` — what actually shipped |
 | **quiet** | drafts and announcements nobody is waiting on |
+| **done** | merged or closed in the last `done_days` — what actually shipped |
 | **older than a month** | no movement in `ignore_days` — real, but not today's problem, and folded away |
 
 That last bucket is why the board stays readable. Without it the top of the
 list was a 2019 review request that is technically still pending. Nothing is
 thrown away — the count is always visible and one click opens it.
 
-Projects are tabs, newest activity first, each showing how many items there are
-waiting on you.
+**Queue** and **Projects** show the same cards from two angles: the queue groups
+them by whose move it is (folding repeated CI failures on the same repository
+into one expandable row), while the projects table breaks every repository down
+across the six buckets so one click opens that exact slice. Search (`/`) checks
+the whole board at once — by `#number`, `owner/repo#number`, `@author`, branch,
+a pasted GitHub URL or an issue-tracker link — showing matches inside the active
+filters first and matches outside them right below, while keeping hidden cards
+behind an explicit toggle.
 
 ## What it watches
 
@@ -55,9 +62,9 @@ waiting on you.
   instead of disappearing.
 
 The tab icon is the part of this you see most: a blue octopus when nobody is
-waiting on you, an orange one when somebody is. Only cards another person put
-in your court count: your own pull request that nobody is reviewing stays in
-"your move" on the board but does not colour the tab — the same rule as
+waiting on you, an orange one when somebody is. Only **waiting on you** cards
+count: your own pull request that nobody is reviewing sits under **your work**
+on the board and does not colour the tab — the same rule as
 Telegram. The count sits in the page
 title, for when the tab strip is too narrow to show an icon clearly.
 

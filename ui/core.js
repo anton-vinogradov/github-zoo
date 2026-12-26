@@ -1,40 +1,114 @@
-/* github-zoo — shared state and helpers.
-   Loaded first: everything else assumes h(), ago() and the label tables. */
+/* github-zoo — shared state, icons, search engine and formatting helpers.
+   Loaded on both / and /settings. */
 
 'use strict';
 
 var KIND_ICON = { pr: '🔀', issue: '🐛', discussion: '💬' };
-var KIND_NAME = { pr: 'PR', issue: 'issue', discussion: 'обсуждение' };
+var KIND_NAME = { pr: 'PR', issue: 'Issue', discussion: 'Обсуждения' };
 var HIDDEN_LABEL = { snooze: 'отложено', mute: 'заглушено', forever: 'скрыто навсегда' };
 
-var GROUPS = [
-  { key: 'you', title: 'Твой ход', hint: 'без тебя не сдвинется' },
-  { key: 'them', title: 'Ждём других', hint: 'твоя часть сделана' },
-  /* Open before finished: "Тихо" holds live threads and drafts, "Решено" is
-     history. With fourteen merged cards above it, a post waiting for a reply
-     was two screens down. */
-  { key: 'idle', title: 'Тихо', hint: 'черновики и объявления' },
-  { key: 'done', title: 'Решено', hint: 'закрыто за последние дни' },
-  { key: 'archive', title: 'Старее месяца', hint: 'порог ignore_days в конфиге' }
-];
+var TURNS = {
+  call: ['Ждут тебя', 'inbox', 'orange', 'без тебя не сдвинется'],
+  mine: ['Своя работа', 'branch', 'violet', 'твои ветки и сбои CI'],
+  them: ['Ждём других', 'clock', 'blue', 'твоя часть сделана'],
+  idle: ['Тихо', 'moon', 'muted', 'черновики и объявления'],
+  done: ['Решено', 'tick', 'green', 'закрыто за последние дни'],
+  archive: ['Старее месяца', 'archive', 'muted', 'порог ignore_days в конфиге']
+};
 
-/* Reasons that should read as pressure rather than description. The rest are
-   neutral: a board where everything is highlighted highlights nothing. */
+var TURN_KEYS = ['call', 'mine', 'them', 'idle', 'done', 'archive'];
+
 var HOT = { threads: 1, changes: 1, requested: 1, unanswered: 1, reply: 1, repushed: 1 };
 var BAD = { ci: 1, incomplete: 1 };
 var GOOD = { approved: 1, reviewed: 1, answered: 1, merged: 1, closed: 1 };
 
+var SNOOZE_DEFAULT = { hours: 24, label: 'На день' };
+var SNOOZE_PRESETS = [
+  { hours: 1, label: 'На час' },
+  { hours: 4, label: 'На 4 часа' },
+  { hours: 24, label: 'На день' },
+  { hours: 72, label: 'На 3 дня' },
+  { hours: 168, label: 'На неделю' }
+];
+var MUTE_OPTIONS = [
+  { forever: false, label: 'До нового события', said: 'Заглушено до новой активности' },
+  { forever: true, label: 'Навсегда', said: 'Скрыто навсегда' }
+];
+
+var GLYPH = {
+  search: 'M18 18l4 4 M20 11a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
+  list: 'M8 5h13M8 12h13M8 19h13M3 5h.2M3 12h.2M3 19h.2',
+  grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  x: 'M6 6l12 12M6 18 18 6',
+  close: 'M6 6l12 12M6 18 18 6',
+  pr: 'M6 8v8M17 16V9q0-4-4-4h-1m3-3-3 3 3 3M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M20 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  issue: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  discussion: 'M3 4h15v11H8l-5 4zM10 19h6l4 3v-4h2V8',
+  inbox: 'M2 14l4-10h12l4 10v6H2zM2 14h6l1 2h6l1-2h6',
+  stack: 'M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5',
+  archive: 'M3 4h18v4H3zM5 8v12h14V8m-9 4h4',
+  branch: 'M6 3v12m3 3a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 18q9 0 9-9',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+  mail: 'M3 5h18v14H3zM3 6l9 7 9-7',
+  bell: 'M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7m5 10q2 3 4 0',
+  mute: 'M4 4l16 16M5 10c0 4-2 5-2 7h13m4-3c-1-2-1-3-1-5A7 7 0 0 0 9 4m1 16q2 3 4 0',
+  eyeoff: 'M3 3l18 18M6 6q-3 2-5 6 7 10 16 6M10 5q8-1 13 7l-3 4M9 9q-2 8 6 6',
+  tick: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3.5 3.5 6.5-7',
+  fail: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9l6 6m0-6-6 6',
+  moon: 'M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z',
+  sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m11 9h-2m-9 9v2M1 12h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2',
+  external: 'M14 3h7v7m0-7L10 14M10 5H4v15h15v-6',
+  repo: 'M5 20V5q0-2 2-2h12v14H7q-2 0-2 2t2 2h12v-4M9 7h6',
+  back: 'M20 12H4m6-6-6 6 6 6',
+  down: 'M6 9l6 6 6-6',
+  right: 'M9 6l6 6-6 6',
+  left: 'M15 6l-6 6 6 6',
+  filter: 'M3 7h5m5 0h8M3 17h10m5 0h3M8 4h5v6H8zM13 14h5v6h-5z',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.4',
+  sort: 'M8 20V4L4 8M16 4v16l4-4',
+  reset: 'M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7',
+  link: 'M10 14l4-4M8 11l-3 3a4 4 0 0 0 6 6l3-3m-4-10 3-3a4 4 0 0 1 6 6l-3 3',
+  more: 'M5 12h.2m6.8 0h.2m6.8 0h.2',
+  refresh: 'M20 4v6h-6M4 20v-6h6M5.8 9A8 8 0 0 1 19.3 8.5L20 10M4 14l.7 1.5A8 8 0 0 0 18.2 15',
+  sliders: 'M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M10 16v4'
+};
+
+function icon(name, size) {
+  size = size || 17;
+  var w = name === 'more' ? 3.5 : 1.8;
+  return '<svg aria-hidden="true" width="' + size + '" height="' + size +
+    '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + w +
+    '" stroke-linecap="round" stroke-linejoin="round"><path d="' + (GLYPH[name] || '') + '"/></svg>';
+}
+
+function esc(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+/* ---------- shared state ---------- */
+
 var state = null;
-var view = {
-  search: '',
-  kinds: {},        /* pr/issue/discussion — empty means all */
-  repo: '',         /* the active project tab; '' is all of them */
-  unreadOnly: false,
+
+function startFilters() {
+  return { turn: '', repo: '', kind: '', unread: false, hidden: false };
+}
+
+var boardView = {
+  filters: startFilters(),
+  mode: 'queue',
+  query: '',
+  selectedId: null,
   showHidden: false,
-  /* Folded by default: neither is a task. The archive is what ignore_days put
-     away, and the orphan notifications are almost always about things that
-     were already merged — both are worth a count, not worth a screen. */
-  collapsed: { archive: true, orphans: true, idle: false, them: false, you: false }
+  sortTime: false,
+  returnToProjects: false,
+  beforeSearch: null,
+  previousScroll: 0,
+  matrixScroll: 0,
+  expanded: {},
+  folded: { archive: true, orphans: true },
+  coldCardPending: false
 };
 
 /* ---------- dom ---------- */
@@ -73,6 +147,22 @@ function days(n) {
   return y + ' ' + plural(Math.round(y), 'год', 'года', 'лет');
 }
 
+function shortWait(ts, waitingDays) {
+  if (ts) {
+    var sec = Math.max(0, Date.now() / 1000 - ts);
+    if (sec < 3600) return Math.max(1, Math.round(sec / 60)) + ' мин';
+    if (sec < 86400) return Math.round(sec / 3600) + ' ч';
+    var d = Math.floor(sec / 86400);
+    if (d < 31) return d + ' дн.';
+    return days(d);
+  }
+  if (waitingDays !== undefined && waitingDays !== null) {
+    if (waitingDays < 1) return Math.max(1, Math.round(waitingDays * 24)) + ' ч';
+    return Math.floor(waitingDays) + ' дн.';
+  }
+  return '—';
+}
+
 function ago(ts) {
   if (!ts) return '—';
   var sec = Date.now() / 1000 - ts;
@@ -87,68 +177,168 @@ function when(ts) {
   return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: '2-digit' });
 }
 
-/* ---------- selection ---------- */
+function untilText(ts) {
+  if (!ts) return 'Отложено';
+  var d = new Date(ts * 1000);
+  return 'До ' + d.toLocaleString('ru-RU', {
+    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
+  });
+}
 
-/* Everything the filters allow *except* the project tab. The tabs' own counts
-   come from here: counting after the tab filter would leave every other tab
-   showing zero the moment one was picked. */
-function filteredExceptProject() {
-  if (!state || !state.items) return [];
-  var q = view.search.trim().toLowerCase();
-  var kinds = Object.keys(view.kinds).filter(function (k) { return view.kinds[k]; });
+/* ---------- classification & search ---------- */
 
-  return state.items.filter(function (it) {
-    if (it.hidden && !view.showHidden) return false;
-    if (view.unreadOnly && !(it.verdict && it.verdict.unread)) return false;
-    if (kinds.length && kinds.indexOf(it.kind) < 0) return false;
-    if (q) {
-      var hay = (it.repo + '#' + it.number + ' ' + it.title + ' ' + it.author).toLowerCase();
-      if (hay.indexOf(q) < 0) return false;
+function isCalling(item) {
+  var v = (item && item.verdict) || {};
+  var turn = v.turn || 'idle';
+  if (turn !== 'you') return false;
+  return v.calling !== undefined ? Boolean(v.calling) : true;
+}
+
+function itemBucket(item) {
+  var v = (item && item.verdict) || {};
+  var turn = v.turn || 'idle';
+  if (turn === 'you') return isCalling(item) ? 'call' : 'mine';
+  if (TURNS[turn]) return turn;
+  return 'idle';
+}
+
+function githubRef(query) {
+  var q = String(query || '').trim();
+  var match = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9][a-z0-9-]*\/[a-z0-9_-][a-z0-9._-]*)\/(pull|issues|discussions)\/(\d+)(?:[/?#].*)?$/i.exec(q);
+  if (!match) return null;
+  var kindMap = { pull: 'pr', issues: 'issue', discussions: 'discussion' };
+  return {
+    repo: match[1].toLowerCase(),
+    kind: kindMap[match[2].toLowerCase()],
+    number: Number(match[3])
+  };
+}
+
+function terms(query) {
+  var q = String(query || '').trim();
+  var key = /^https?:\/\/[^/\s]+\/(?:[^\s?#]*\/)?([a-z][a-z0-9]+-\d+)(?:[/?#].*)?$/i.exec(q);
+  return (key ? key[1] : q)
+    .toLowerCase()
+    .replace(/(\S)#(?=d?\d)/g, '$1 #')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function itemHaystack(item) {
+  var v = item.verdict || {};
+  var reasons = (v.reasons || []).map(function (r) { return r.text; }).join(' ');
+  var labels = (item.labels || []).map(function (l) { return l.name; }).join(' ');
+  var failed = ((item.ci && item.ci.failed) || []).map(function (c) { return c.name; }).join(' ');
+  var approvals = (item.approvals || []).join(' ');
+  var bucket = TURNS[itemBucket(item)][0];
+  return [
+    item.id,
+    item.repo,
+    item.title,
+    item.author,
+    item.base_ref || '',
+    item.head_ref || '',
+    item.kind,
+    item.kind === 'discussion' ? 'обсуждение обсуждения' : '',
+    bucket,
+    reasons,
+    labels,
+    failed,
+    approvals
+  ].join(' ').toLowerCase();
+}
+
+function searchCards(items, query) {
+  var list = items || [];
+  var ref = githubRef(query);
+  if (ref) {
+    return list.filter(function (item) {
+      return item.repo.toLowerCase() === ref.repo &&
+        item.kind === ref.kind &&
+        Number(item.number) === ref.number;
+    });
+  }
+  var words = terms(query);
+  if (!words.length) return list;
+  return list.filter(function (item) {
+    var text = itemHaystack(item);
+    return words.every(function (word) {
+      if (/^#d\d+$/.test(word)) {
+        return item.kind === 'discussion' && Number(item.number) === Number(word.slice(2));
+      }
+      if (/^#\d+$/.test(word)) {
+        return Number(item.number) === Number(word.slice(1));
+      }
+      if (/^\d+$/.test(word)) {
+        return Number(item.number) === Number(word) ||
+          (words.length > 1 && String(item.title || '').toLowerCase().split(/\D+/).indexOf(word) >= 0);
+      }
+      if (word.charAt(0) === '@') {
+        var who = word.slice(1);
+        if (!who) return true;
+        return String(item.author || '').toLowerCase().indexOf(who) === 0;
+      }
+      if (word.indexOf('/') >= 0) {
+        var repoLow = String(item.repo || '').toLowerCase();
+        var branchLow = (String(item.base_ref || '') + ' ' + String(item.head_ref || '')).toLowerCase();
+        return repoLow === word ||
+          String(item.title || '').toLowerCase().indexOf(word) >= 0 ||
+          branchLow.indexOf(word) >= 0;
+      }
+      return text.indexOf(word) >= 0;
+    });
+  });
+}
+
+function inScope(item, f) {
+  var v = item.verdict || {};
+  return (!f.turn || itemBucket(item) === f.turn) &&
+    (!f.repo || item.repo === f.repo) &&
+    (!f.kind || item.kind === f.kind) &&
+    (!f.unread || Boolean(v.unread));
+}
+
+function sortByRecency(list) {
+  return list.slice().sort(function (a, b) {
+    var va = a.verdict || {}, vb = b.verdict || {};
+    var ta = a.closed_at || va.waiting_since || a.updated || 0;
+    var tb = b.closed_at || vb.waiting_since || b.updated || 0;
+    return tb - ta;
+  });
+}
+
+function computeResults() {
+  var all = (state && state.items) || [];
+  var q = boardView.query.trim();
+  var f = boardView.filters;
+  var matches = searchCards(all, q);
+  if (boardView.sortTime) matches = sortByRecency(matches);
+  var local = [], outside = [], hidden = [];
+  for (var i = 0; i < matches.length; i++) {
+    var c = matches[i];
+    var isHid = Boolean(c.hidden);
+    if (isHid && !f.hidden) {
+      hidden.push(c);
+    } else if (isHid === Boolean(f.hidden) && inScope(c, f)) {
+      local.push(c);
+    } else if (q) {
+      outside.push(c);
     }
-    return true;
-  });
+  }
+  var list = local.concat(outside);
+  if (q && boardView.showHidden) list = list.concat(hidden);
+  return { list: list, local: local, outside: outside, hidden: hidden };
 }
 
-function visibleItems() {
-  var items = filteredExceptProject();
-  if (!view.repo) return items;
-  return items.filter(function (it) { return it.repo === view.repo; });
+function findItemById(id) {
+  if (!id || !state || !state.items) return null;
+  for (var i = 0; i < state.items.length; i++) {
+    if (state.items[i].id === id) return state.items[i];
+  }
+  return null;
 }
 
-/* One entry per project, newest activity first.
-   `waiting` counts only what is waiting on you, because that is the number
-   worth putting on a tab — a project with forty items you are not blocking is
-   quieter than one with a single unanswered question. Items past ignore_days
-   are counted in `total` but cannot make a project look fresh: their age is
-   exactly why they were folded away. */
-function projects() {
-  var map = {};
-  filteredExceptProject().forEach(function (it) {
-    var p = map[it.repo] || (map[it.repo] = { repo: it.repo, fresh: 0, waiting: 0, total: 0 });
-    p.total++;
-    var turn = (it.verdict && it.verdict.turn) || 'idle';
-    /* The badge means "someone is waiting on you", so it follows the server's
-       mark rather than the bucket: your own unreviewed pull request sits in
-       "your move" without anyone waiting. Older snapshots have no mark. */
-    var v = it.verdict || {};
-    if (v.calling !== undefined ? v.calling : turn === 'you') p.waiting++;
-    if (turn !== 'archive' && (it.updated || 0) > p.fresh) p.fresh = it.updated || 0;
-  });
-  return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) {
-    return b.fresh - a.fresh || b.waiting - a.waiting || a.repo.localeCompare(b.repo);
-  });
-}
-
-function byGroup(items) {
-  var out = { you: [], them: [], idle: [], done: [], archive: [] };
-  items.forEach(function (it) {
-    var turn = (it.verdict && it.verdict.turn) || 'idle';
-    (out[turn] || out.idle).push(it);
-  });
-  return out;
-}
-
-/* ---------- server ---------- */
+/* ---------- server & tab indicator ---------- */
 
 function api(path, body) {
   return fetch(path, {
@@ -158,20 +348,7 @@ function api(path, body) {
   }).then(function (r) { return r.json(); });
 }
 
-/* ---------- favicon ---------- */
-
-/* The tab sits in the background most of the day, so this icon is the part of
-   the dashboard actually being looked at. It stays the octopus — that is what
-   the tab is recognised by — and only changes colour: blue when nothing is
-   waiting on you, orange when something is.
-
-   The octopus is the emoji glyph with a flat colour composited through it
-   (`source-in` keeps the fill only where the glyph is opaque). Drawing one by
-   hand was tried and came out looking like a ghost; the real glyph still reads
-   as an octopus at the 16px a browser draws. */
 var FAVICON_IDLE = '#4b8fd9';
-/* Amber-orange rather than pure yellow: at 16px, on a light tab strip, yellow
-   washes out into the background. */
 var FAVICON_WAITING = '#e8942a';
 var FAVICON_FONT = '"Apple Color Emoji","Noto Color Emoji","Segoe UI Emoji",sans-serif';
 
@@ -196,8 +373,6 @@ function paintFavicon(count) {
   ctx.fillRect(0, 0, size, size);
   ctx.globalCompositeOperation = 'source-over';
 
-  // A machine with no emoji font draws nothing at all, and an invisible icon
-  // says less than a plain dot. Check rather than assume.
   if (!_hasInk(ctx, size)) {
     ctx.fillStyle = colour;
     ctx.beginPath();
@@ -222,22 +397,16 @@ function _hasInk(ctx, size) {
       if (data[i] > 0) return true;
     }
   } catch (err) {
-    return true;  // canvas locked down: assume it drew, rather than replacing it
+    return true;
   }
   return false;
 }
 
-/* The same number in the title, so a narrowed tab strip still says it. */
 function setTitle(count) {
   var base = document.title.replace(/^\(\d+\+?\)\s*/, '');
   document.title = count ? '(' + (count > 99 ? '99+' : count) + ') ' + base : base;
 }
 
-/* Cards somebody else put in your move. "Nobody is reviewing your pull
-   request" is in your move too, but nobody is waiting on you there, and an
-   orange tab sitting in the browser all day says the opposite. A snapshot
-   from before the server counted this has only `you`, and is used as-is
-   until the next poll replaces it. */
 function calling(summary) {
   summary = summary || {};
   return summary.calling !== undefined ? summary.calling : summary.you;
@@ -249,7 +418,17 @@ function showWaiting(count) {
 }
 
 function toast(text, kind) {
+  var floating = document.getElementById('toast');
+  if (floating) {
+    floating.textContent = text;
+    floating.className = kind ? kind : '';
+    floating.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () { floating.hidden = true; }, 3600);
+    return;
+  }
   var box = document.getElementById('alert');
+  if (!box) return;
   box.className = 'alert' + (kind ? ' ' + kind : '');
   box.textContent = text;
   clearTimeout(toast.timer);

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -7,46 +7,49 @@
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>🐙</text></svg>">
 </head>
-<body>
+<body class="board-app">
 
-<header class="topbar">
-  <div class="brand">
-    <span class="logo">🐙</span>
-    <div>
-      <h1>github-zoo</h1>
-      <p class="sub" id="summary">загрузка…</p>
-    </div>
+<header class="app-header">
+  <button class="app-brand" type="button" data-do="home" title="Открыть всю доску">
+    <svg width="34" height="34" viewBox="0 0 42 42" aria-hidden="true">
+      <path fill="#ff865b" d="M7 21C7 9 12 3 21 3s14 6 14 18c0 3 .6 5 3.2 4.1 3.1-1 3.8 2.8 1.4 4.4-3 2-6 1-8.8-1.6-.3 2.6.7 5.2 3.4 5.5 3.4.3 2.9 4.8-.7 4.6-5.3-.1-8.1-3.8-8.7-7.5L23.6 36c-.9 4-5.3 4-5.8 0l-.9-5.5c-1.3 5.7-5.6 8.3-9.9 7.5-2.9-.5-2.9-4.1.1-4.5 2.7-.4 4.2-2.3 4-5.5-3.6 3.2-6.8 3.2-9.2 1.2-2-1.8-1.1-5.1 1.7-4.2C6 26 7 24 7 21Z"/>
+      <g fill="#211e27"><ellipse cx="15.3" cy="18.3" rx="2.1" ry="3.1"/><ellipse cx="26.7" cy="18.3" rx="2.1" ry="3.1"/></g>
+      <path d="M18 22q3 3.8 6 0" fill="none" stroke="#211e27" stroke-width="1.7" stroke-linecap="round"/>
+    </svg>
+    <span class="app-brand-text">github-zoo</span>
+  </button>
+
+  <div class="searchbox">
+    <span class="search-ico" data-icon="search"></span>
+    <input id="q" type="search" autocomplete="off" spellcheck="false" aria-label="Поиск по доске" maxlength="512" placeholder="Номер, название, @автор, ветка или ссылка GitHub">
+    <button type="button" data-do="clear" class="iconbtn" id="btn-clear-q" aria-label="Очистить поиск" hidden data-icon="x"></button>
+    <kbd id="q-kbd">/</kbd>
+    <section id="tips" hidden></section>
   </div>
-  <div class="actions">
-    <input id="search" class="search" type="search" placeholder="поиск" autocomplete="off">
-    <button id="btn-unread" class="btn" title="Только с непрочитанным в инбоксе">Непрочитанное</button>
-    <button id="btn-hidden" class="btn" title="Показать отложенное и заглушённое">Отложенное</button>
-    <button id="btn-refresh" class="btn" title="Опросить GitHub заново">Обновить</button>
-    <a class="btn" href="/settings" title="Пороги, Telegram, скрытые карточки">Настройки</a>
-    <button id="btn-theme" class="btn btn-icon" title="Тема">◐</button>
+
+  <div class="segments" role="group" aria-label="Режим просмотра">
+    <button type="button" data-do="queue" data-icon="list" aria-pressed="true">Очередь</button>
+    <button type="button" data-do="matrix" data-icon="grid" aria-pressed="false">Проекты</button>
+  </div>
+
+  <div class="header-tools">
+    <button type="button" class="iconbtn" id="btn-refresh" data-do="refresh" aria-label="Обновить данные с GitHub" title="Опросить GitHub заново" data-icon="refresh"></button>
+    <a class="iconbtn" href="/settings" aria-label="Настройки" title="Пороги, Telegram, скрытые карточки" data-icon="sliders"></a>
+    <button type="button" class="iconbtn theme" id="btn-theme" data-do="theme" aria-label="Сменить тему"></button>
   </div>
 </header>
 
-<div id="alert" class="alert hidden"></div>
+<div id="alert" class="alert board-alert hidden"></div>
 
-<nav class="tabs" id="tabs"></nav>
-<nav class="filters" id="filters"></nav>
-
-<main id="board" class="board"></main>
-
-<footer class="foot">
-  <span id="foot-note"></span>
-</footer>
-
-<div id="modal" class="modal hidden">
-  <div class="modal-card">
-    <header class="modal-head">
-      <h2 id="modal-title"></h2>
-      <button class="btn btn-icon" data-close>✕</button>
-    </header>
-    <div id="modal-body" class="modal-body"></div>
-  </div>
+<div id="workarea">
+  <aside id="rail" aria-label="Фильтры"></aside>
+  <main id="main"></main>
+  <aside id="panel" aria-label="Карточка" hidden></aside>
 </div>
+
+<dialog id="modal"></dialog>
+<div id="toast" role="status" hidden></div>
+<div class="sr" id="status" aria-live="polite"></div>
 
 <script src="ui/core.js"></script>
 <script src="ui/cards.js"></script>

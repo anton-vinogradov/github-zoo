@@ -1,181 +1,240 @@
-/* github-zoo — the detail view: why this is here, and what is unanswered. */
+/* github-zoo — card detail panel (side pane on desktop, full-screen sheet on mobile). */
 
 'use strict';
 
-function openDetails(item) {
-  var v = item.verdict || {};
-  document.getElementById('modal-title').textContent =
-    item.repo + '#' + item.number + ' — ' + item.title;
-
-  var body = document.getElementById('modal-body');
-  body.textContent = '';
-
-  body.appendChild(section('почему здесь', [
-    h('div', { class: 'why' }, (v.reasons || []).map(function (r) {
-      var cls = 'reason' + (HOT[r.code] ? ' hot' : BAD[r.code] ? ' bad' : GOOD[r.code] ? ' good' : '');
-      return h('span', { class: cls, text: r.text });
-    })),
-    h('dl', { class: 'kv' }, [
-      h('dt', { text: 'ход' }), h('dd', { text: turnName(v) }),
-      h('dt', { text: 'ждёт' }), h('dd', {
-        text: days(v.waiting_days || 0) + ' (с ' + when(v.waiting_since) + ')' }),
-      h('dt', { text: 'автор' }), h('dd', { text: item.author }),
-      h('dt', { text: 'создано' }), h('dd', { text: when(item.created) }),
-      h('dt', { text: 'активность' }), h('dd', { text: ago(item.updated) }),
-      item.assignees && item.assignees.length
-        ? h('dt', { text: 'назначено' }) : null,
-      item.assignees && item.assignees.length
-        ? h('dd', { text: item.assignees.join(', ') }) : null,
-      item.review_requests && item.review_requests.length
-        ? h('dt', { text: 'ревью просят у' }) : null,
-      item.review_requests && item.review_requests.length
-        ? h('dd', { text: item.review_requests.join(', ') }) : null
-    ])
-  ]));
-
-  var threads = (item.threads || []).filter(function (t) { return !t.resolved; });
-  if (threads.length) body.appendChild(section(
-    'незакрытые треды (' + threads.length + ')',
-    threads.map(function (t) { return renderThread(t, item); })));
-
-  if (item.kind === 'discussion') body.appendChild(renderConversation(item));
-
-  if (item.reviews && item.reviews.length) {
-    body.appendChild(section('ревью', [h('dl', { class: 'kv' },
-      flatten(item.reviews.slice(-8).map(function (r) {
-        return [h('dt', { text: r.login }),
-                h('dd', {}, [reviewState(r.state), ' · ', when(r.at)])];
-      })))]));
-  }
-
-  if (item.ci && item.ci.total) body.appendChild(section('CI', [renderCi(item.ci)]));
-
-  if (item.notifications && item.notifications.length) {
-    body.appendChild(section('уведомления', [h('dl', { class: 'kv' },
-      flatten(item.notifications.map(function (n) {
-        return [h('dt', { text: n.reason }),
-                h('dd', { text: ago(n.updated) + (n.unread ? ' · непрочитано' : '') })];
-      })))]));
-  }
-
-  body.appendChild(h('div', { class: 'row-actions snooze-row' }, [
-    h('a', { class: 'btn', href: item.url, target: '_blank', rel: 'noopener',
-             text: 'открыть на GitHub' }),
-    item.hidden
-      ? h('button', { class: 'btn', text: 'вернуть на доску', onclick: function () {
-          act('/api/unhide', { id: item.id }, 'снова показываю'); closeModal();
-        } })
-      : null
-  ].concat(item.hidden ? [] : MUTE_OPTIONS.map(function (o) {
-    return h('button', {
-      class: 'btn', text: 'заглушить ' + o.label,
-      onclick: function () {
-        act('/api/mute', { id: item.id, forever: o.forever }, o.said);
-        closeModal();
-      }
-    });
-  })).concat(item.hidden ? [] : SNOOZE_PRESETS.map(function (p) {
-    /* The same presets as the card, spelled out here because there is room:
-       a modal with one arbitrary duration on it was a guess about what the
-       reader wanted. */
-    return h('button', {
-      class: 'btn' + (p.hours === SNOOZE_DEFAULT.hours ? ' btn-primary' : ''),
-      text: p.label,
-      onclick: function () { snooze(item, p); closeModal(); }
-    });
-  }))
-  ]));
-
-  document.getElementById('modal').classList.remove('hidden');
+function kindTitle(item) {
+  if (item.kind === 'discussion') return 'Обсуждение';
+  return KIND_NAME[item.kind] || 'PR';
 }
 
-function turnName(v) {
-  var names = { you: 'твой', them: 'за другими', idle: 'ничей', archive: 'архив' };
-  var out = names[v.turn] || v.turn;
-  if (v.turn === 'archive' && v.would_be) out += ' (был бы «' + (names[v.would_be] || v.would_be) + '»)';
-  return out;
-}
-
-function renderThread(t, item) {
-  /* "Waiting on you" here means the same thing the board means by it, so the
-     highlight and the card's reason cannot disagree. */
-  var mineTurn = item.mine ? t.last_by !== state.login
-                           : (t.last_by !== state.login && t.opened_by === state.login);
-  return h('div', { class: 'thread' + (mineTurn && !t.outdated ? ' mine-turn' : '') }, [
-    h('div', { class: 'path' }, [
-      t.path + (t.line ? ':' + t.line : ''),
-      t.outdated ? h('span', { class: 'label', text: 'устарел' }) : null
-    ]),
-    t.excerpt ? h('p', { class: 'excerpt', text: t.excerpt }) : null,
-    h('div', { class: 'meta' }, [
-      'открыл ' + t.opened_by + ' · последним ' + t.last_by + ' ' + ago(t.last_at) +
-      ' · ' + t.count + ' ' + plural(t.count, 'сообщение', 'сообщения', 'сообщений'),
-      t.url ? ' · ' : null,
-      t.url ? h('a', { href: t.url, target: '_blank', rel: 'noopener', text: 'перейти' }) : null
-    ])
-  ]);
-}
-
-/* A discussion has no review threads, so the useful detail is the opposite
-   one: what the last message actually said, and who else is in the thread.
-   The count includes replies — the top-level number alone was reporting seven
-   messages for a sixty-six message conversation. */
-function renderConversation(item) {
-  var last = item.last_comment;
-  var kids = [];
-  if (last) {
-    kids.push(h('div', { class: 'thread' + (last.login !== state.login ? ' mine-turn' : '') }, [
-      h('div', { class: 'path' }, [
-        last.login + (last.reply ? ' — ответ в ветке' : '') + ' · ' + ago(last.at)
-      ]),
-      last.excerpt ? h('p', { class: 'excerpt', text: last.excerpt }) : null,
-      last.url ? h('div', { class: 'meta' }, [
-        h('a', { href: last.url, target: '_blank', rel: 'noopener', text: 'перейти' })
-      ]) : null
-    ]));
-  }
-  var who = (item.participants || []).filter(function (p) { return p !== state.login; });
-  kids.push(h('dl', { class: 'kv' }, [
-    h('dt', { text: 'сообщений' }),
-    h('dd', { text: String(item.comments || 0) + (item.messages_truncated
-      ? ' (показаны не все ветки)' : '') }),
-    who.length ? h('dt', { text: 'кто ещё' }) : null,
-    who.length ? h('dd', { text: who.join(', ') }) : null
-  ]));
-  return section('обсуждение', kids);
-}
-
-function renderCi(ci) {
-  var box = h('div', { class: 'checks' });
-  (ci.failed || []).forEach(function (c) {
-    box.appendChild(c.url
-      ? h('a', { class: 'reason bad', href: c.url, target: '_blank', rel: 'noopener', text: c.name })
-      : h('span', { class: 'reason bad', text: c.name }));
-  });
-  if (ci.pending) box.appendChild(h('span', { class: 'reason', text: 'идёт: ' + ci.pending }));
-  var passed = ci.total - (ci.failed || []).length - (ci.pending || 0);
-  if (passed > 0) box.appendChild(h('span', { class: 'reason good', text: 'прошло: ' + passed }));
-  return box;
-}
-
-function reviewState(s) {
+function reviewStateBadge(stateCode) {
   var map = {
-    APPROVED: ['одобрил', 'good'], CHANGES_REQUESTED: ['просит правки', 'hot'],
-    COMMENTED: ['прокомментировал', ''], DISMISSED: ['отклонено', ''],
+    APPROVED: ['одобрил', 'good'],
+    CHANGES_REQUESTED: ['просит правки', 'hot'],
+    COMMENTED: ['прокомментировал', ''],
+    DISMISSED: ['отклонено', ''],
     PENDING: ['не отправлено', '']
   };
-  var pair = map[s] || [s || '—', ''];
-  return h('span', { class: 'reason ' + pair[1], text: pair[0] });
+  var pair = map[stateCode] || [stateCode || '—', ''];
+  return '<span class="reason ' + pair[1] + '">' + esc(pair[0]) + '</span>';
 }
 
-function section(title, children) {
-  return h('div', { class: 'section' }, [h('h3', { text: title })].concat(children));
+function renderThreadsHtml(item) {
+  var threads = (item.threads || []).filter(function (t) { return !t.resolved; });
+  if (!threads.length) return '';
+  var login = (state && state.login) || '';
+  var list = threads.map(function (t) {
+    var mineTurn = item.mine
+      ? t.last_by !== login
+      : (t.last_by !== login && t.opened_by === login);
+    var loc = (t.path || 'файл') + (t.line ? ':' + t.line : '');
+    return '<div class="thread' + (mineTurn && !t.outdated ? ' mine-turn' : '') + '">' +
+      '<div class="path">' +
+        '<span>' + esc(loc) + '</span>' +
+        (t.outdated ? '<span class="label">устарел</span>' : '') +
+      '</div>' +
+      (t.excerpt ? '<p class="excerpt">' + esc(t.excerpt) + '</p>' : '') +
+      '<div class="meta">' +
+        esc('открыл ' + (t.opened_by || 'ghost') + ' · последним ' + (t.last_by || 'ghost') +
+            ' ' + ago(t.last_at) + ' · ' + (t.count || 1) + ' ' +
+            plural(t.count || 1, 'сообщение', 'сообщения', 'сообщений')) +
+        (t.url
+          ? ' · <a href="' + esc(t.url) + '" target="_blank" rel="noopener noreferrer">перейти</a>'
+          : '') +
+      '</div>' +
+    '</div>';
+  }).join('');
+  return '<div class="dsection"><div class="over">Незакрытые треды (' + threads.length + ')</div>' + list + '</div>';
 }
 
-function flatten(pairs) {
-  return pairs.reduce(function (acc, p) { return acc.concat(p); }, []);
+function renderDiscussionHtml(item) {
+  if (item.kind !== 'discussion') return '';
+  var last = item.last_comment;
+  var login = (state && state.login) || '';
+  var html = '';
+  if (last) {
+    var mineTurn = last.login !== login;
+    html += '<div class="thread' + (mineTurn ? ' mine-turn' : '') + '">' +
+      '<div class="path"><span>' +
+        esc((last.login || 'ghost') + (last.reply ? ' — ответ в ветке' : '') + ' · ' + ago(last.at)) +
+      '</span></div>' +
+      (last.excerpt ? '<p class="excerpt">' + esc(last.excerpt) + '</p>' : '') +
+      (last.url
+        ? '<div class="meta"><a href="' + esc(last.url) + '" target="_blank" rel="noopener noreferrer">перейти</a></div>'
+        : '') +
+    '</div>';
+  }
+  var others = (item.participants || []).filter(function (p) { return p !== login; });
+  html += '<dl class="kv">' +
+    '<dt>Сообщений</dt><dd>' + esc(String(item.comments || 0) +
+      (item.messages_truncated ? ' (показаны не все ветки)' : '')) + '</dd>' +
+    (others.length ? '<dt>Кто ещё</dt><dd>' + esc(others.join(', ')) + '</dd>' : '') +
+  '</dl>';
+  return '<div class="dsection"><div class="over">Обсуждение</div>' + html + '</div>';
 }
 
-function closeModal() {
-  document.getElementById('modal').classList.add('hidden');
+function renderCiHtml(ci) {
+  if (!ci || !ci.total) return '';
+  var parts = [];
+  (ci.failed || []).forEach(function (c) {
+    if (c.url) {
+      parts.push('<a class="reason bad" href="' + esc(c.url) +
+        '" target="_blank" rel="noopener noreferrer">' + esc(c.name) + ' ' + icon('external', 12) + '</a>');
+    } else {
+      parts.push('<span class="reason bad">' + esc(c.name) + '</span>');
+    }
+  });
+  if (ci.pending) {
+    parts.push('<span class="reason">' + esc('идёт: ' + ci.pending) + '</span>');
+  }
+  var passed = ci.total - ((ci.failed || []).length) - (ci.pending || 0);
+  if (passed > 0) {
+    parts.push('<span class="reason good">' + esc('прошло: ' + passed) + '</span>');
+  }
+  return '<div class="dsection"><div class="over">Проверки CI</div><div class="checks">' +
+    parts.join('') + '</div></div>';
+}
+
+function renderReviewsHtml(item) {
+  var reviews = item.reviews || [];
+  if (!reviews.length) return '';
+  var recent = reviews.slice(-8);
+  var rows = recent.map(function (r) {
+    return '<dt>' + esc('@' + (r.login || 'ghost')) + '</dt>' +
+      '<dd>' + reviewStateBadge(r.state) + ' · ' + esc(when(r.at)) + '</dd>';
+  }).join('');
+  return '<div class="dsection"><div class="over">Ревью</div><dl class="kv">' + rows + '</dl></div>';
+}
+
+function renderNotificationsHtml(item) {
+  var notes = item.notifications || [];
+  if (!notes.length) return '';
+  var rows = notes.map(function (n) {
+    return '<dt>' + esc(n.reason || 'уведомление') + '</dt>' +
+      '<dd>' + esc(ago(n.updated) + (n.unread ? ' · непрочитано' : '')) + '</dd>';
+  }).join('');
+  return '<div class="dsection"><div class="over">Уведомления</div><dl class="kv">' + rows + '</dl></div>';
+}
+
+function renderDetail(item, visibleList, isNarrow) {
+  var v = item.verdict || {};
+  var bucket = itemBucket(item);
+  var meta = TURNS[bucket];
+  var index = -1;
+  for (var i = 0; i < visibleList.length; i++) {
+    if (visibleList[i].id === item.id) { index = i; break; }
+  }
+
+  var turnText = meta[0];
+  if (bucket === 'archive' && v.would_be) {
+    var wb = v.would_be === 'you' ? 'Твой ход' : v.would_be === 'them' ? 'Ждём других' : v.would_be;
+    turnText += ' (был бы «' + wb + '»)';
+  }
+
+  var reasons = (v.reasons || []).filter(function (r) { return r.code !== 'unread'; });
+  var primary = primaryReason(item);
+  var whyTone = primary
+    ? (BAD[primary.code] ? 'red' : HOT[primary.code] ? 'orange' : GOOD[primary.code] ? 'green' : meta[2])
+    : meta[2];
+  var whyHtml = '';
+  if (reasons.length === 1) {
+    whyHtml = '<div class="why ' + whyTone + '"><b>' + esc(reasons[0].text) + '</b></div>';
+  } else if (reasons.length > 1) {
+    var headReason = primary && primary.code !== 'unread' ? primary : reasons[0];
+    var restReasons = reasons.filter(function (r) { return r !== headReason; });
+    whyHtml = '<div class="why ' + whyTone + '"><b>' + esc(headReason.text) + '</b>' +
+      (restReasons.length
+        ? '<ul>' + restReasons.map(function (r) { return '<li>' + esc(r.text) + '</li>'; }).join('') + '</ul>'
+        : '') +
+      '</div>';
+  }
+
+  var hideBanner = '';
+  if (item.hidden) {
+    var hideDesc = item.hidden === 'snooze'
+      ? ('Отложено · ' + untilText(item.hidden_until))
+      : item.hidden === 'forever'
+        ? 'Скрыто навсегда'
+        : 'Заглушено до нового события';
+    hideBanner = '<div class="hideinfo">' + esc(hideDesc) + '</div>';
+  }
+
+  var unreadCount = v.unread || 0;
+  var unreadHtml = unreadCount
+    ? '<div class="unreadnote" aria-label="Не прочитано">' + icon('mail', 16) + ' ' +
+        esc(unreadCount + ' ' + plural(unreadCount,
+          'непрочитанное уведомление',
+          'непрочитанных уведомления',
+          'непрочитанных уведомлений')) + '</div>'
+    : '';
+
+  var labelPills = [];
+  if (item.draft) labelPills.push('<span class="label">черновик</span>');
+  if (item.private) labelPills.push('<span class="label">private</span>');
+  (item.labels || []).forEach(function (l) {
+    labelPills.push('<span class="label">' + esc(l.name) + '</span>');
+  });
+
+  var dtWait = bucket === 'done' ? 'Закрыто' : bucket === 'archive' ? 'Без активности' : 'Ждёт';
+  var ddWait = bucket === 'done'
+    ? (ago(item.closed_at || v.waiting_since) + ' (' + when(item.closed_at || v.waiting_since) + ')')
+    : (days(v.waiting_days || 0) + (v.waiting_since ? ' (с ' + when(v.waiting_since) + ')' : ''));
+
+  var branchRow = '';
+  if (item.kind === 'pr' && (item.head_ref || item.base_ref)) {
+    var brText = (item.head_ref && item.base_ref)
+      ? (item.head_ref + ' → ' + item.base_ref)
+      : (item.head_ref || ('→ ' + item.base_ref));
+    branchRow = '<dt>Ветка</dt><dd class="mono">' + esc(brText) + '</dd>';
+  }
+
+  var kvRows =
+    '<dt>Автор</dt><dd><button type="button" class="textlink" data-do="author" data-val="' +
+      esc(item.author || 'ghost') + '">@' + esc(item.author || 'ghost') + '</button></dd>' +
+    branchRow +
+    '<dt>' + esc(dtWait) + '</dt><dd>' + esc(ddWait) + '</dd>' +
+    (item.updated ? '<dt>Активность</dt><dd>' + esc(ago(item.updated)) + '</dd>' : '') +
+    (item.created ? '<dt>Создано</dt><dd>' + esc(when(item.created)) + '</dd>' : '') +
+    (item.approvals && item.approvals.length
+      ? '<dt>Одобрили</dt><dd>' + esc(item.approvals.join(', ')) + '</dd>'
+      : '') +
+    (item.assignees && item.assignees.length
+      ? '<dt>Назначено</dt><dd>' + esc(item.assignees.join(', ')) + '</dd>'
+      : '') +
+    (item.review_requests && item.review_requests.length
+      ? '<dt>Ревью просят у</dt><dd>' + esc(item.review_requests.join(', ')) + '</dd>'
+      : '');
+
+  return '<div class="dhead">' +
+    (isNarrow ? control('close', 'back', 'К списку', '', 'backlist') : '') +
+    '<span class="over">' + esc(kindTitle(item) + ' #' + item.number) + '</span>' +
+    '<div class="tools">' +
+      (index > 0 ? icoBtn('prev', 'left', 'Предыдущая карточка') : '') +
+      (index >= 0 && index < visibleList.length - 1 ? icoBtn('next', 'right', 'Следующая карточка') : '') +
+      (isNarrow ? '' : icoBtn('close', 'x', 'Закрыть карточку')) +
+    '</div>' +
+  '</div>' +
+  '<div class="dbody">' +
+    '<div class="drepo">' + icon('repo', 16) + ' <span>' + esc(item.repo) + '</span></div>' +
+    '<h2>' + esc(item.title) + '</h2>' +
+    '<span class="turn ' + meta[2] + '">' + icon(meta[1], 16) + ' ' + esc(turnText) + '</span>' +
+    (labelPills.length ? '<div class="dlabels">' + labelPills.join('') + '</div>' : '') +
+    unreadHtml +
+    hideBanner +
+    whyHtml +
+    renderThreadsHtml(item) +
+    renderDiscussionHtml(item) +
+    renderCiHtml(item.ci) +
+    renderReviewsHtml(item) +
+    renderNotificationsHtml(item) +
+    '<dl class="kv">' + kvRows + '</dl>' +
+    '<a class="btn primary" href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer">' +
+      'Открыть на GitHub ' + icon('external', 16) +
+    '</a>' +
+    '<div class="secondary">' +
+      (item.hidden
+        ? control('restore', 'reset', 'Вернуть на доску', item.id)
+        : control('snooze', 'clock', 'Отложить', item.id) + control('mute', 'mute', 'Скрыть', item.id)) +
+    '</div>' +
+  '</div>';
 }

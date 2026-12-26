@@ -1,389 +1,684 @@
-/* github-zoo — the board: filter chips, groups and cards. */
+/* github-zoo — left rail, toolbar, card stream, search view and projects matrix. */
 
 'use strict';
 
-function renderTabs() {
-  var box = document.getElementById('tabs');
-  box.textContent = '';
-  if (!state || !state.items) return;
-
-  var all = projects();
-  if (!all.length) return;
-
-  /* A project whose every card is past ignore_days gets no tab: those forks
-     and one-off issues were eleven of eighteen tabs, all of them dead. The
-     cards are still reachable — they are in "Старее месяца", which says how
-     many there are. */
-  var list = all.filter(function (p) { return p.fresh > 0; });
-  var buried = all.length - list.length;
-  if (view.repo && !list.some(function (p) { return p.repo === view.repo; })) {
-    var pinned = all.filter(function (p) { return p.repo === view.repo; });
-    list = list.concat(pinned);
-  }
-
-  var allWaiting = all.reduce(function (n, p) { return n + p.waiting; }, 0);
-  var allTotal = all.reduce(function (n, p) { return n + p.total; }, 0);
-  box.appendChild(tab('Все', '', allWaiting, allTotal, !view.repo, 0,
-    buried ? buried + ' ' + plural(buried, 'проект целиком старее месяца',
-                                   'проекта целиком старее месяца',
-                                   'проектов целиком старее месяца') : '',
-    function () { view.repo = ''; render(); }));
-
-  var label = tabLabeller(list);
-  list.forEach(function (p) {
-    box.appendChild(tab(label(p.repo), p.repo, p.waiting, p.total,
-      view.repo === p.repo, p.fresh, '', function () {
-        /* Clicking the active tab goes back to everything — otherwise the only
-           way out of a project is to find the "Все" tab again. */
-        view.repo = view.repo === p.repo ? '' : p.repo;
-        render();
-      }));
-  });
+function icoBtn(act, glyphName, label, val) {
+  return '<button type="button" class="iconbtn" data-do="' + esc(act) +
+    '" data-val="' + esc(val === undefined ? '' : val) +
+    '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' +
+    icon(glyphName, 17) + '</button>';
 }
 
-function tab(label, full, waiting, total, on, fresh, extra, onclick) {
-  var parts = [];
-  if (full) parts.push(full);
-  if (waiting) parts.push(waiting + ' ' + plural(waiting, 'ждёт', 'ждут', 'ждут') + ' твоего ответа');
-  parts.push(total + ' ' + plural(total, 'карточка', 'карточки', 'карточек'));
-  if (fresh) parts.push('активность ' + ago(fresh));
-  if (extra) parts.push(extra);
-  return h('button', {
-    class: 'tab' + (on ? ' on' : '') + (waiting ? ' has-waiting' : ''),
-    onclick: onclick,
-    title: parts.join(' · ')
-  }, [
-    h('span', { class: 'tab-name', text: label }),
-    waiting ? h('span', { class: 'tab-n', text: String(waiting) }) : null
-  ]);
+function control(act, glyphName, label, val, cls) {
+  return '<button type="button" class="btn ' + (cls || '') + '" data-do="' + esc(act) +
+    '" data-val="' + esc(val === undefined ? '' : val) + '">' +
+    (glyphName ? icon(glyphName, 16) : '') + esc(label) + '</button>';
 }
 
-/* Owner names eat the tab row and mostly repeat, so a tab shows just the
-   repository name — until that is ambiguous. Four separate forks all called
-   "ignite" made four identical tabs, so those get their owner back, shortened
-   enough to still fit. */
-function tabLabeller(list) {
-  var seen = {};
-  list.forEach(function (p) {
-    var name = bareName(p.repo);
-    seen[name] = (seen[name] || 0) + 1;
+function countBadge(n) {
+  return '<span class="count">' + esc(n) + '</span>';
+}
+
+function shownItems() {
+  return ((state && state.items) || []).filter(function (c) { return !c.hidden; });
+}
+
+function hiddenItems() {
+  return ((state && state.items) || []).filter(function (c) { return Boolean(c.hidden); });
+}
+
+function bareRepoName(repo) {
+  var slash = String(repo || '').indexOf('/');
+  return slash < 0 ? String(repo || '') : repo.slice(slash + 1);
+}
+
+function buildRepoLabeller(repoList) {
+  var counts = {};
+  (repoList || []).forEach(function (r) {
+    var name = bareRepoName(r).toLowerCase();
+    counts[name] = (counts[name] || 0) + 1;
   });
+  var ownPrefix = (state && state.login) ? (state.login + '/') : '';
   return function (repo) {
-    var name = bareName(repo);
-    if (seen[name] < 2) return name;
-    var owner = repo.slice(0, repo.indexOf('/'));
-    return (owner.length > 11 ? owner.slice(0, 10) + '…' : owner) + '/' + name;
+    var r = String(repo || '');
+    var name = bareRepoName(r);
+    if (ownPrefix && r.indexOf(ownPrefix) === 0 && (counts[name.toLowerCase()] || 0) < 2) {
+      return name;
+    }
+    return r;
   };
 }
 
-function bareName(repo) {
-  var slash = repo.indexOf('/');
-  return slash < 0 ? repo : repo.slice(slash + 1);
+function currentLabelRepo(repo) {
+  var allRepos = distinctRepos((state && state.items) || []);
+  return buildRepoLabeller(allRepos)(repo);
 }
 
-function renderFilters() {
-  var box = document.getElementById('filters');
-  box.textContent = '';
-  if (!state || !state.items) return;
-
-  var kindCounts = {};
-  state.items.forEach(function (it) {
-    if (it.hidden && !view.showHidden) return;
-    if (view.repo && it.repo !== view.repo) return;
-    kindCounts[it.kind] = (kindCounts[it.kind] || 0) + 1;
-  });
-
-  Object.keys(KIND_ICON).forEach(function (kind) {
-    if (!kindCounts[kind]) return;
-    box.appendChild(chip(KIND_ICON[kind] + ' ' + KIND_NAME[kind], kindCounts[kind],
-      view.kinds[kind], function () {
-        view.kinds[kind] = !view.kinds[kind];
-        render();
-      }));
-  });
-}
-
-function chip(text, count, on, onclick) {
-  return h('span', { class: 'chip' + (on ? ' on' : ''), onclick: onclick },
-    [text, h('span', { class: 'n', text: String(count) })]);
-}
-
-function render() {
-  renderTabs();
-  renderFilters();
-  renderSummary();
-
-  var board = document.getElementById('board');
-  board.textContent = '';
-
-  var groups = byGroup(visibleItems());
-  var any = false;
-
-  GROUPS.forEach(function (g) {
-    var items = groups[g.key];
-    if (!items.length) return;
-    any = true;
-    board.appendChild(renderGroup(g, items));
-  });
-
-  if (state && state.orphan_notifications && state.orphan_notifications.length) {
-    board.appendChild(renderOrphans(state.orphan_notifications));
-    any = true;
-  }
-
-  if (!any) {
-    board.appendChild(h('div', { class: 'empty',
-      text: state && state.generated ? 'ничего не найдено — попробуй снять фильтры'
-                                     : 'первый опрос ещё идёт…' }));
-  }
-}
-
-function renderGroup(g, items) {
-  var collapsed = view.collapsed[g.key];
-  var head = h('div', { class: 'group-head', onclick: function () {
-    view.collapsed[g.key] = !view.collapsed[g.key];
-    render();
-  } }, [
-    h('span', { class: 'caret', text: collapsed ? '▶' : '▼' }),
-    h('h2', { text: g.title }),
-    h('span', { class: 'count', text: String(items.length) }),
-    h('span', { class: 'hint', text: g.hint })
-  ]);
-
-  var children = [head];
-  if (!collapsed) {
-    var cards = h('div', { class: 'cards' });
-    items.forEach(function (it) { cards.appendChild(renderCard(it)); });
-    children.push(cards);
-  }
-  return h('section', { class: 'group ' + g.key }, children);
-}
-
-function renderCard(item) {
-  var v = item.verdict || {};
-  var turn = v.turn || 'idle';
-
-  var where = h('div', { class: 'where' }, [
-    h('span', { class: 'repo', text: item.repo }),
-    h('span', { class: 'num', text: '#' + item.number }),
-    item.draft ? h('span', { class: 'label', text: 'черновик' }) : null,
-    item.private ? h('span', { class: 'label', text: 'private' }) : null,
-    item.hidden ? h('span', { class: 'label', text: HIDDEN_LABEL[item.hidden] }) : null
-  ].concat((item.labels || []).slice(0, 3).map(function (l) {
-    return h('span', { class: 'label', text: l.name });
-  })));
-
-  var why = h('div', { class: 'why' }, (v.reasons || []).map(function (r) {
-    var cls = 'reason' + (HOT[r.code] ? ' hot' : BAD[r.code] ? ' bad' : GOOD[r.code] ? ' good' : '');
-    return h('span', { class: cls, text: r.text });
-  }));
-
-  var main = h('div', { class: 'main' }, [
-    where,
-    h('div', { class: 'title', text: item.title }),
-    why,
-    renderRowActions(item)
-  ]);
-
-  var age = v.turn === 'done'
-    ? h('span', { class: 'age', title: when(item.closed_at || v.waiting_since) },
-        [ago(item.closed_at || v.waiting_since)])
-    : h('span', {
-        class: 'age' + (v.stale ? ' stale' : v.rotting ? ' rotting' : ''),
-        title: 'ход перешёл ' + when(v.waiting_since)
-      }, [days(v.waiting_days || 0)]);
-
-  var side = h('div', { class: 'side' }, [
-    age,
-    v.unread ? h('span', { class: 'badge', text: String(v.unread) }) : null,
-    ciDot(item)
-  ]);
-
-  return h('article', {
-    class: 'card ' + turn + (item.hidden ? ' hidden-item' : ''),
-    onclick: function (e) {
-      if (e.target.closest('button') || e.target.closest('a') ||
-          e.target.closest('.snooze-menu')) return;
-      openDetails(item);
+function distinctRepos(items) {
+  var map = {};
+  var order = [];
+  (items || []).forEach(function (it) {
+    if (!it || !it.repo) return;
+    if (!map[it.repo]) {
+      map[it.repo] = { repo: it.repo, waiting: 0, fresh: 0 };
+      order.push(map[it.repo]);
     }
-  }, [h('div', { class: 'kind', text: KIND_ICON[item.kind] || '•' }), main, side]);
-}
-
-function ciDot(item) {
-  var ci = item.ci;
-  if (!ci || !ci.total) return null;
-  var cls = ci.failed && ci.failed.length ? 'bad' : ci.pending ? 'warn' : 'ok';
-  var title = ci.failed && ci.failed.length
-    ? 'CI: упало ' + ci.failed.length + ' из ' + ci.total
-    : ci.pending ? 'CI: идёт ' + ci.pending + ' из ' + ci.total
-                 : 'CI: зелёный (' + ci.total + ')';
-  return h('span', { class: 'dot ' + cls, title: title });
-}
-
-function renderRowActions(item) {
-  var box = h('div', { class: 'row-actions' });
-  box.appendChild(h('a', { class: 'btn btn-small', href: item.url, target: '_blank',
-                          rel: 'noopener', text: 'открыть' }));
-  if (item.hidden) {
-    box.appendChild(h('button', { class: 'btn btn-small', onclick: function () {
-      act('/api/unhide', { id: item.id }, 'снова показываю');
-    }, text: 'вернуть' }));
-    return box;
-  }
-  box.appendChild(snoozeControl(item));
-  box.appendChild(muteControl(item));
-  return box;
-}
-
-/* A day is the answer nearly every time, so it stays one click. The rest live
-   behind the arrow: an hour for "after this meeting", a week for something
-   that genuinely cannot move until next sprint. */
-var SNOOZE_DEFAULT = { hours: 24, label: 'на день' };
-var SNOOZE_PRESETS = [
-  { hours: 1, label: 'на час' },
-  { hours: 4, label: 'на 4 часа' },
-  { hours: 24, label: 'на день' },
-  { hours: 72, label: 'на 3 дня' },
-  { hours: 168, label: 'на неделю' }
-];
-
-/* "Muted" meant one thing and read as another: it hid until any activity, so a
-   bot comment brought it straight back. Both promises are useful and they are
-   not the same, so both are offered by name instead of being guessed at. */
-var MUTE_OPTIONS = [
-  { forever: false, label: 'до нового события', said: 'заглушено до новой активности' },
-  { forever: true, label: 'навсегда', said: 'скрыто навсегда' }
-];
-
-function snoozeControl(item) {
-  return dropdown({
-    label: 'отложить',
-    title: 'скрыть ' + SNOOZE_DEFAULT.label + ' — вернётся раньше, если там что-то произойдёт',
-    main: SNOOZE_DEFAULT,
-    options: SNOOZE_PRESETS,
-    isDefault: function (p) { return p.hours === SNOOZE_DEFAULT.hours; },
-    run: function (preset) {
-      act('/api/snooze', { id: item.id, hours: preset.hours },
-          'отложено ' + preset.label);
+    var entry = map[it.repo];
+    if (!it.hidden && isCalling(it)) entry.waiting++;
+    if (itemBucket(it) !== 'archive' && (it.updated || 0) > entry.fresh) {
+      entry.fresh = it.updated || 0;
     }
   });
-}
-
-function muteControl(item) {
-  return dropdown({
-    label: 'заглушить',
-    title: 'скрыть до новой активности — «навсегда» под стрелкой',
-    main: MUTE_OPTIONS[0],
-    options: MUTE_OPTIONS,
-    isDefault: function (o) { return !o.forever; },
-    run: function (option) {
-      act('/api/mute', { id: item.id, forever: option.forever }, option.said);
-    }
+  order.sort(function (a, b) {
+    return (b.waiting > 0) - (a.waiting > 0) ||
+      b.fresh - a.fresh ||
+      a.repo.localeCompare(b.repo);
   });
+  return order.map(function (e) { return e.repo; });
 }
 
-/* A split button: the common answer is one click, the rest one more. Shared by
-   both controls, because two dropdowns that open differently would be worse
-   than one. */
-function dropdown(spec) {
-  var group = h('span', { class: 'snooze' });
-  group.appendChild(h('button', {
-    class: 'btn btn-small snooze-main', title: spec.title,
-    onclick: function () { spec.run(spec.main); },
-    text: spec.label
-  }));
-
-  var menu = h('span', { class: 'snooze-menu hidden' }, spec.options.map(function (o) {
-    return h('button', {
-      class: 'btn btn-small' + (spec.isDefault(o) ? ' on' : ''),
-      onclick: function () { spec.run(o); },
-      text: o.label
-    });
-  }));
-
-  group.appendChild(h('button', {
-    class: 'btn btn-small snooze-more', title: 'выбрать вариант',
-    onclick: function (e) {
-      // One menu open at a time, or the board fills with them.
-      document.querySelectorAll('.snooze-menu').forEach(function (m) {
-        if (m !== menu) m.classList.add('hidden');
-      });
-      menu.classList.toggle('hidden');
-      e.stopPropagation();
-    },
-    text: '▾'
-  }));
-  group.appendChild(menu);
-  return group;
+function navItem(act, name, n, glyphName, active, tone, val) {
+  var v = val === undefined ? '' : val;
+  var titleText = v && v.indexOf('/') >= 0 ? v : name;
+  return '<button type="button" class="nav ' + (active ? 'active' : '') +
+    '" aria-pressed="' + Boolean(active) + '" data-do="' + esc(act) +
+    '" data-val="' + esc(v) + '" title="' + esc(titleText) + '">' +
+    '<span class="' + esc(tone || '') + '">' + icon(glyphName, 17) + '</span>' +
+    '<span class="navlabel">' + esc(name) + '</span>' +
+    (n === null || n === undefined ? '' : '<span class="num">' + esc(n) + '</span>') +
+    '</button>';
 }
 
-function act(path, body, okText) {
-  /* The server applies this to the snapshot it already has, so the fresh state
-     is ready by the time the reply lands — no delay to guess at, and no
-     waiting for the next poll to see the card go. */
-  api(path, body).then(function (r) {
-    if (r && r.ok) { toast(okText); return load(); }
-    toast((r && r.error) || 'не получилось', 'warn');
-  }).catch(function () { toast('сервер не ответил', 'warn'); });
-}
-
-function renderOrphans(notes) {
-  var collapsed = view.collapsed.orphans;
-  var head = h('div', { class: 'group-head', onclick: function () {
-    view.collapsed.orphans = !collapsed;
-    render();
-  } }, [
-    h('span', { class: 'caret', text: collapsed ? '▶' : '▼' }),
-    h('h2', { text: 'Уведомления без карточки' }),
-    h('span', { class: 'count', text: String(notes.length) }),
-    h('span', { class: 'hint', text: 'обычно уже закрытые PR и issue' })
-  ]);
-  var children = [head];
-  if (!collapsed) {
-    var cards = h('div', { class: 'cards' });
-    notes.forEach(function (n) {
-      cards.appendChild(h('article', { class: 'card idle' }, [
-        h('div', { class: 'kind', text: n.kind === 'Issue' ? '🐛' : n.kind === 'PullRequest' ? '🔀' : '🔔' }),
-        h('div', { class: 'main' }, [
-          h('div', { class: 'where' }, [
-            h('span', { class: 'repo', text: n.repo }),
-            n.number ? h('span', { class: 'num', text: '#' + n.number }) : null,
-            h('span', { class: 'label', text: n.reason })
-          ]),
-          h('div', { class: 'title', text: n.title }),
-          h('div', { class: 'row-actions' }, [
-            n.number ? h('a', { class: 'btn btn-small', target: '_blank', rel: 'noopener',
-              href: 'https://github.com/' + n.repo + '/issues/' + n.number,
-              text: 'открыть' }) : null,
-            h('button', { class: 'btn btn-small', text: 'прочитано', onclick: function () {
-              act('/api/read', { thread: n.id }, 'отмечено прочитанным');
-            } })
-          ])
-        ]),
-        h('div', { class: 'side' }, [h('span', { text: ago(n.updated) })])
-      ]));
-    });
-    children.push(cards);
-  }
-  return h('section', { class: 'group idle' }, children);
-}
-
-function renderSummary() {
-  var el = document.getElementById('summary');
-  if (!state || !state.generated) { el.textContent = 'первый опрос…'; return; }
-  var s = state.summary || {};
+function footBits() {
+  if (!state) return ['загрузка…'];
   var bits = [];
-  /* "Ждут тебя" counts what the tab icon counts. The rest of "your move" is
-     your own work in progress, and says so instead of pretending to wait. */
-  var waitingOnYou = calling(s);
-  bits.push(waitingOnYou + ' ' + plural(waitingOnYou, 'ждёт', 'ждут', 'ждут') + ' тебя');
-  if (s.you > waitingOnYou) bits.push((s.you - waitingOnYou) + ' в работе у тебя');
-  bits.push(s.them + ' за другими');
-  if (s.done) bits.push(s.done + ' решено');
-  if (s.stale) bits.push(s.stale + ' залежалось');
-  // Folded-away items are counted out loud: a threshold that silently eats
-  // seventeen cards is indistinguishable from a collector that lost them.
-  if (s.archive) bits.push(s.archive + ' старее месяца');
-  if (s.hidden) bits.push(s.hidden + ' скрыто');
-  el.textContent = bits.join(' · ') + ' · опрошено ' + ago(state.generated);
+  if (state.generated) bits.push('опрошено ' + ago(state.generated));
+  else bits.push('первый опрос…');
+  if (state.login) bits.push('как ' + state.login);
+  if (state.took) bits.push(state.took + ' с');
+  var b = state.budget || {};
+  if (b.remaining !== null && b.remaining !== undefined) {
+    bits.push('лимит ' + b.remaining + '/' + (b.limit || 5000));
+  }
+  if (state.forks) {
+    var forks = state.forks + ' ' + plural(state.forks, 'форк', 'форка', 'форков');
+    if (state.forks_visible && state.forks_visible < state.forks) {
+      forks += ' (видно ' + state.forks_visible + ')';
+    }
+    bits.push(forks);
+  }
+  if (state.stars) bits.push('★ ' + state.stars);
+  var v = state.version || {};
+  if (v.commit && v.commit !== 'unknown') {
+    bits.push('версия ' + v.commit + (v.dirty ? ' (правки вне коммита)' : ''));
+  }
+  if (state.restored) bits.push('снимок с прошлого запуска');
+  return bits;
+}
+
+function railBody() {
+  var board = shownItems();
+  var hid = hiddenItems();
+  var f = boardView.filters;
+  var q = boardView.query.trim();
+  var live = f.hidden ? hid : board;
+  var base = searchCards(live, q);
+  var reposHere = distinctRepos(live);
+  if (f.repo && reposHere.indexOf(f.repo) < 0) reposHere.push(f.repo);
+  var labeller = buildRepoLabeller(distinctRepos((state && state.items) || []));
+  var filtered = Boolean(f.turn || f.repo || f.kind || f.unread || f.hidden);
+
+  function countTurn(key) {
+    var copy = { turn: key, repo: f.repo, kind: f.kind, unread: f.unread, hidden: f.hidden };
+    return base.filter(function (c) { return inScope(c, copy); }).length;
+  }
+
+  var unreadScope = { turn: f.turn, repo: f.repo, kind: f.kind, unread: true, hidden: f.hidden };
+  var unreadCount = base.filter(function (c) { return inScope(c, unreadScope); }).length;
+
+  var turnHtml = TURN_KEYS.map(function (k) {
+    var meta = TURNS[k];
+    return navItem('turn', meta[0], countTurn(k), meta[1], f.turn === k, meta[2], k);
+  }).join('');
+
+  var repoHtml = reposHere.map(function (r) {
+    var withoutRepo = { turn: f.turn, repo: '', kind: f.kind, unread: f.unread, hidden: f.hidden };
+    var matches = base.filter(function (c) { return c.repo === r && inScope(c, withoutRepo); });
+    var hasCall = !f.hidden && matches.some(function (c) { return itemBucket(c) === 'call'; });
+    return navItem('repo', labeller(r), matches.length, 'repo', f.repo === r, hasCall ? 'orange' : '', r);
+  }).join('');
+
+  return '<div class="railbody">' +
+    navItem('home', 'Все карточки', searchCards(board, q).length, 'stack', !filtered) +
+    navItem('unread', 'Непрочитанные', unreadCount, 'mail', f.unread) +
+    navItem('hidden', 'Скрытые', searchCards(hid, q).length, 'eyeoff', f.hidden) +
+    '<div class="over">За кем ход</div>' +
+    turnHtml +
+    (reposHere.length
+      ? '<div class="over">Репозитории</div>' + repoHtml +
+        control('repos', 'more', 'Все репозитории ' + reposHere.length, '', 'flat')
+      : '') +
+    '</div>' +
+    '<div class="rail-foot">' + esc(footBits().join(' · ')) + '</div>';
+}
+
+function activeFilterCount() {
+  var f = boardView.filters;
+  return (f.hidden ? 1 : 0) + (f.turn ? 1 : 0) + (f.repo ? 1 : 0) + (f.kind ? 1 : 0) + (f.unread ? 1 : 0);
+}
+
+function filterTags() {
+  var f = boardView.filters;
+  var tags = [];
+  if (f.hidden) tags.push(['hidden', 'Скрытые']);
+  if (f.turn && TURNS[f.turn]) tags.push(['turn', TURNS[f.turn][0]]);
+  if (f.repo) tags.push(['repo', f.repo]);
+  if (f.kind && KIND_NAME[f.kind]) tags.push(['kind', KIND_NAME[f.kind]]);
+  if (f.unread) tags.push(['unread', 'Непрочитанные']);
+  if (!tags.length) return '';
+  return '<div class="tags">' + tags.map(function (pair) {
+    return '<button type="button" data-do="remove" data-val="' + esc(pair[0]) +
+      '" aria-label="Снять фильтр ' + esc(pair[1]) + '">' +
+      esc(pair[1]) + icon('x', 14) + '</button>';
+  }).join('') +
+  (tags.length > 1 ? control('home', '', 'Сбросить всё', '', 'flat small') : '') +
+  '</div>';
+}
+
+function renderToolbar(r) {
+  var q = boardView.query.trim();
+  var f = boardView.filters;
+  var title = q ? 'Результаты поиска' : f.hidden ? 'Скрытые карточки' : 'Очередь';
+  var nf = activeFilterCount();
+  var types = [['', 'Все'], ['pr', 'PR'], ['issue', 'Issue'], ['discussion', 'Обсуждения']];
+
+  return '<div class="toolbar">' +
+    (boardView.returnToProjects && !q ? control('backmatrix', 'back', 'К проектам', '', 'flat small') : '') +
+    '<div class="headline"><h1>' + esc(title) + ' ' + countBadge(r.list.length) + '</h1>' +
+      '<div class="tools">' +
+        '<button type="button" class="btn filterbtn" data-do="filters" aria-label="Фильтры">' +
+          icon('filter', 16) + '<span>Фильтры</span>' + (nf ? countBadge(nf) : '') +
+        '</button>' +
+        (!q ? control('sort', 'sort', boardView.sortTime ? 'По времени' : 'По действиям', '', 'sort') : '') +
+        (q ? control('clear', 'back',
+          (boardView.beforeSearch && boardView.beforeSearch.mode === 'matrix') ? 'К проектам' : 'К списку',
+          '', 'small') : '') +
+      '</div>' +
+    '</div>' +
+    '<div class="types">' + types.map(function (pair) {
+      var key = pair[0], label = pair[1];
+      return '<button type="button" data-do="kind" data-val="' + esc(key) +
+        '" aria-pressed="' + (f.kind === key) + '">' +
+        (key ? icon(key, 15) : '') + esc(label) + '</button>';
+    }).join('') + '</div>' +
+    filterTags() +
+    '</div>';
+}
+
+function highlight(text) {
+  var raw = String(text === null || text === undefined ? '' : text);
+  var q = boardView.query.trim();
+  if (!q || githubRef(q)) return esc(raw);
+  var words = terms(q)
+    .map(function (w) { return w.replace(/^@/, '').replace(/^#d(?=\d)/, '#'); })
+    .filter(Boolean)
+    .map(function (w) { return w.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&'); });
+  if (!words.length) return esc(raw);
+  var re = new RegExp('(' + words.join('|') + ')', 'ig');
+  return raw.split(re).map(function (part, idx) {
+    return idx % 2 ? '<mark>' + esc(part) + '</mark>' : esc(part);
+  }).join('');
+}
+
+function primaryReason(item) {
+  var reasons = (item.verdict && item.verdict.reasons) || [];
+  var best = null;
+  for (var i = 0; i < reasons.length; i++) {
+    var r = reasons[i];
+    if (r.code === 'unread') continue;
+    if (!best || (r.weight || 0) > (best.weight || 0)) best = r;
+  }
+  return best || reasons[0] || null;
+}
+
+function stateLabel(item) {
+  if (item.hidden) {
+    if (item.hidden === 'snooze') {
+      return '<span class="badge muted">' + icon('clock', 13) + ' ' + esc(untilText(item.hidden_until)) + '</span>';
+    }
+    if (item.hidden === 'forever') {
+      return '<span class="badge muted">' + icon('mute', 13) + ' Навсегда</span>';
+    }
+    return '<span class="badge muted">' + icon('eyeoff', 13) + ' До нового события</span>';
+  }
+  var bucket = itemBucket(item);
+  var r = primaryReason(item);
+  if (!r) {
+    return '<span class="badge ' + TURNS[bucket][2] + '">' + esc(TURNS[bucket][0]) + '</span>';
+  }
+  var tone = BAD[r.code] ? 'red' : HOT[r.code] ? 'orange' : GOOD[r.code] ? 'green' : TURNS[bucket][2];
+  var text = r.text || TURNS[bucket][0];
+  if (r.code === 'ci' && text.length > 34) {
+    var nFail = (item.ci && item.ci.failed && item.ci.failed.length) || 1;
+    text = 'CI красный (' + nFail + ')';
+  }
+  return '<span class="badge ' + tone + '">' + esc(text) + '</span>';
+}
+
+function ciIcon(item) {
+  var ci = item.ci;
+  if (!ci || !ci.total) return '';
+  var failed = (ci.failed && ci.failed.length) || 0;
+  var pending = ci.pending || 0;
+  var spec = failed
+    ? ['fail', 'red', 'CI: упало ' + failed + ' из ' + ci.total]
+    : pending
+      ? ['clock', 'orange', 'CI: идёт ' + pending + ' из ' + ci.total]
+      : ['tick', 'green', 'CI: прошёл (' + ci.total + ')'];
+  return '<span class="ci ' + spec[1] + '" role="img" aria-label="' + esc(spec[2]) +
+    '" title="' + esc(spec[2]) + '">' + icon(spec[0], 15) + '</span>';
+}
+
+function duplicateTitleMap(list) {
+  var counts = {};
+  (list || []).forEach(function (c) {
+    var key = c.repo + '\n' + String(c.title || '').trim().toLowerCase();
+    counts[key] = (counts[key] || 0) + 1;
+  });
+  return counts;
+}
+
+function branchBadgeHtml(item, dupMap) {
+  if (item.kind !== 'pr') return '';
+  var base = item.base_ref || '';
+  var head = item.head_ref || '';
+  if (!base && !head) return '';
+  var dupKey = item.repo + '\n' + String(item.title || '').trim().toLowerCase();
+  var isDup = dupMap && dupMap[dupKey] > 1;
+  var nonDefaultBase = base && base !== 'main' && base !== 'master' && base !== 'trunk';
+  if (isDup && (head || base)) {
+    var full = (head && base) ? (head + ' → ' + base) : (head || ('→ ' + base));
+    return '<span class="branchtag" title="Ветки PR">' + highlight(full) + '</span>';
+  }
+  if (nonDefaultBase) {
+    return '<span class="branchtag" title="Целевая ветка">' + highlight('→ ' + base) + '</span>';
+  }
+  return '';
+}
+
+function extraSubline(item, searched) {
+  var v = item.verdict || {};
+  var failedNames = ((item.ci && item.ci.failed) || []).map(function (c) { return c.name; }).join(', ');
+  if (!searched) {
+    var r = primaryReason(item);
+    if (r && r.code === 'ci' && failedNames) {
+      return '<span class="whyfound">' + esc(failedNames) + '</span>';
+    }
+    return '';
+  }
+  var snippets = [];
+  (v.reasons || []).forEach(function (reason) {
+    var hText = highlight(reason.text);
+    if (hText.indexOf('<mark>') >= 0) snippets.push(hText);
+  });
+  if (failedNames) {
+    var hCi = highlight(failedNames);
+    if (hCi.indexOf('<mark>') >= 0 && snippets.join(' ').indexOf(failedNames) < 0) snippets.push(hCi);
+  }
+  if (item.approvals && item.approvals.length) {
+    var hApp = highlight('одобрил ' + item.approvals.join(', '));
+    if (hApp.indexOf('<mark>') >= 0) snippets.push(hApp);
+  }
+  (item.labels || []).forEach(function (lab) {
+    var hLab = highlight(lab.name);
+    if (hLab.indexOf('<mark>') >= 0) snippets.push(hLab);
+  });
+  return snippets.length ? '<span class="whyfound">' + snippets.slice(0, 2).join(' · ') + '</span>' : '';
+}
+
+function rowTimeHtml(item, showBucketName) {
+  var v = item.verdict || {};
+  var bucket = itemBucket(item);
+  var prefix = showBucketName ? (TURNS[bucket][0] + ' · ') : '';
+  var waitStr = bucket === 'done'
+    ? ago(item.closed_at || v.waiting_since)
+    : shortWait(v.waiting_since || item.updated, v.waiting_days);
+  var cls = 'time' + (v.stale ? ' stale' : '');
+  return '<span class="' + cls + '">' + esc(prefix + waitStr) + '</span>';
+}
+
+function renderRow(item, exact, dupMap, labeller) {
+  var v = item.verdict || {};
+  var active = boardView.selectedId === item.id;
+  var q = boardView.query.trim();
+  var searched = Boolean(q) && !githubRef(q);
+  var repoText = q ? item.repo : (labeller ? labeller(item.repo) : currentLabelRepo(item.repo));
+  var numPrefix = item.kind === 'discussion' ? '#' + item.number : '#' + item.number;
+  var unreadCount = v.unread || 0;
+
+  return '<div class="entry">' +
+    '<button type="button" class="row ' + (active ? 'chosen ' : '') + (exact ? 'exact' : '') +
+      '" data-do="open" data-val="' + esc(item.id) + '" aria-pressed="' + active + '">' +
+      '<span class="sym ' + esc(item.kind) + '">' + icon(item.kind, 18) + '</span>' +
+      '<span class="item">' +
+        '<span class="metaline">' +
+          '<strong>' + highlight(numPrefix) + '</strong> ' +
+          '<span class="rname" title="' + esc(item.repo) + '">' + highlight(repoText) + '</span>' +
+          '<span class="author">' + highlight('@' + (item.author || 'ghost')) + '</span>' +
+          branchBadgeHtml(item, dupMap) +
+          (item.draft ? '<span class="branchtag">черновик</span>' : '') +
+          (item.private ? '<span class="branchtag">private</span>' : '') +
+          ciIcon(item) +
+          (unreadCount
+            ? '<span class="unread" aria-label="Не прочитано">' + icon('mail', 13) + ' ' + esc(unreadCount) + '</span>'
+            : '') +
+        '</span>' +
+        '<span class="title">' + highlight(item.title) + '</span>' +
+        extraSubline(item, searched) +
+      '</span>' +
+      '<span class="tail">' + stateLabel(item) + rowTimeHtml(item, Boolean(q)) + '</span>' +
+    '</button>' +
+    '<a class="openlink" href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer"' +
+      ' aria-label="Открыть ' + esc(item.repo) + ' #' + esc(item.number) + ' на GitHub"' +
+      ' title="Открыть на GitHub">' + icon('external', 16) + '</a>' +
+  '</div>';
+}
+
+function ciClusterSignature(item) {
+  if (boardView.filters.repo || item.hidden) return '';
+  if (itemBucket(item) !== 'mine') return '';
+  var v = item.verdict || {};
+  if (v.unread) return '';
+  var ci = item.ci;
+  if (!ci || !ci.failed || !ci.failed.length) return '';
+  var reasons = v.reasons || [];
+  for (var i = 0; i < reasons.length; i++) {
+    if (reasons[i].weight && reasons[i].code !== 'ci') return '';
+  }
+  var names = ci.failed.slice(0, 3).map(function (c) { return c.name; }).join(', ');
+  if (ci.failed.length > 3) names += ' +' + (ci.failed.length - 3);
+  return item.repo + '|ci|' + names;
+}
+
+function groupRows(list, dupMap, labeller) {
+  if (boardView.filters.repo) {
+    return list.map(function (c) { return renderRow(c, false, dupMap, labeller); }).join('');
+  }
+  var clusters = {};
+  list.forEach(function (c) {
+    var sig = ciClusterSignature(c);
+    if (!sig) return;
+    if (!clusters[sig]) clusters[sig] = [];
+    clusters[sig].push(c);
+  });
+
+  return list.map(function (c) {
+    var sig = ciClusterSignature(c);
+    var series = sig ? clusters[sig] : null;
+    if (!series || series.length < 3) return renderRow(c, false, dupMap, labeller);
+    if (series[0] !== c) return '';
+    var open = Boolean(boardView.expanded[sig]);
+    var checkText = sig.split('|ci|')[1] || 'CI красный';
+    var repoText = labeller ? labeller(c.repo) : currentLabelRepo(c.repo);
+    return '<button type="button" class="row series" data-do="expand" data-val="' + esc(sig) +
+      '" aria-expanded="' + open + '">' +
+      '<span class="sym red">' + icon('stack', 19) + '</span>' +
+      '<span class="item">' +
+        '<span class="metaline"><strong>' + series.length + ' PR</strong> ' +
+          '<span class="rname" title="' + esc(c.repo) + '">' + esc(repoText) + '</span>' +
+        '</span>' +
+        '<span class="title">' + esc(checkText) + '</span>' +
+      '</span>' +
+      '<span class="tail">' +
+        '<span class="badge red">CI красный</span>' +
+        '<span class="time">' + (open ? 'Свернуть' : 'Показать все') + ' ' +
+          icon(open ? 'down' : 'right', 14) + '</span>' +
+      '</span>' +
+    '</button>' +
+    (open ? series.map(function (item) { return renderRow(item, false, dupMap, labeller); }).join('') : '');
+  }).join('');
+}
+
+function renderSearch(r) {
+  var q = boardView.query.trim();
+  var ref = githubRef(q);
+  var allForDup = r.list.concat(boardView.showHidden ? r.hidden : []);
+  var dupMap = duplicateTitleMap(allForDup);
+  var labeller = buildRepoLabeller(distinctRepos((state && state.items) || []));
+
+  function rows(items) {
+    return items.map(function (c) { return renderRow(c, Boolean(ref), dupMap, labeller); }).join('');
+  }
+  function group(title, items) {
+    if (!items.length) return '';
+    return '<section class="searchgroup"><h2>' + esc(title) + ' ' + countBadge(items.length) +
+      '</h2>' + rows(items) + '</section>';
+  }
+
+  var includeBtn = control(
+    'include',
+    'eyeoff',
+    boardView.showHidden ? 'Убрать скрытые' : ('Показать скрытые · ' + r.hidden.length)
+  );
+
+  if (!r.list.length) {
+    if (r.hidden.length) {
+      return '<div class="empty">' + icon('eyeoff', 32) +
+        '<h2>Нашлось среди скрытых</h2>' +
+        '<p>Просмотр не вернёт карточки в очередь.</p>' +
+        includeBtn + '</div>';
+    }
+    if (ref) {
+      var pathMap = { pr: 'pull', issue: 'issues', discussion: 'discussions' };
+      var url = 'https://github.com/' + ref.repo + '/' + pathMap[ref.kind] + '/' + ref.number;
+      return '<div class="empty">' + icon('link', 32) +
+        '<h2>Этой карточки нет на доске</h2>' +
+        '<p>' + esc(ref.repo + ' #' + ref.number) + '</p>' +
+        '<a class="btn primary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' +
+          'Открыть на GitHub ' + icon('external', 16) +
+        '</a></div>';
+    }
+    return '<div class="empty">' + icon('search', 32) +
+      '<h2>Ничего не найдено</h2>' +
+      '<p>Поиск проверил все карточки доски. Проверь номер или попробуй другие слова.</p>' +
+      control('clear', 'x', 'Очистить поиск') + '</div>';
+  }
+
+  var visibleBlock = r.outside.length
+    ? group('По выбранным фильтрам', r.local) +
+      group(boardView.filters.hidden ? 'За пределами выборки' : 'Вне фильтров', r.outside)
+    : rows(r.local);
+
+  return '<div class="flatlist">' +
+    visibleBlock +
+    (r.hidden.length ? '<div class="extend">' + includeBtn + '</div>' : '') +
+    (boardView.showHidden ? group('Скрытые', r.hidden) : '') +
+  '</div>';
+}
+
+function visibleOrphans() {
+  if (!state || !state.orphan_notifications || !state.orphan_notifications.length) return [];
+  var f = boardView.filters;
+  if (f.hidden || f.turn || f.kind) return [];
+  return state.orphan_notifications.filter(function (n) {
+    if (f.repo && n.repo !== f.repo) return false;
+    if (f.unread && !n.unread) return false;
+    return true;
+  });
+}
+
+function renderOrphansSection(notes) {
+  if (!notes.length) return '';
+  var open = !boardView.folded.orphans;
+  var rowsHtml = !open ? '' : notes.map(function (n) {
+    var sym = n.kind === 'Issue' ? 'issue' : n.kind === 'PullRequest' ? 'pr' : 'discussion';
+    var seg = n.kind === 'Discussion' ? '/discussions/' : n.kind === 'PullRequest' ? '/pull/' : '/issues/';
+    var url = n.number ? ('https://github.com/' + n.repo + seg + n.number) : '';
+    return '<div class="entry">' +
+      '<div class="row" style="cursor:default">' +
+        '<span class="sym ' + sym + '">' + icon(n.number ? sym : 'bell', 18) + '</span>' +
+        '<span class="item">' +
+          '<span class="metaline">' +
+            (n.number ? '<strong>#' + esc(n.number) + '</strong> ' : '') +
+            '<span class="rname">' + esc(n.repo) + '</span>' +
+            '<span class="branchtag">' + esc(n.reason || 'уведомление') + '</span>' +
+          '</span>' +
+          '<span class="title">' + esc(n.title || '') + '</span>' +
+          '<span class="orphan-actions">' +
+            (url
+              ? '<a class="btn small" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' +
+                  'Открыть ' + icon('external', 14) + '</a>'
+              : '') +
+            '<button type="button" class="btn small" data-do="read-orphan" data-val="' + esc(n.id) + '">' +
+              icon('tick', 14) + 'Прочитано</button>' +
+          '</span>' +
+        '</span>' +
+        '<span class="tail"><span class="time">' + esc(ago(n.updated)) + '</span></span>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  return '<section class="group">' +
+    '<button type="button" class="sectionhead" data-do="fold" data-val="orphans" aria-expanded="' + open + '">' +
+      '<span class="muted">' + icon('bell', 17) + '</span>' +
+      'Уведомления без карточки ' + countBadge(notes.length) +
+      icon(open ? 'down' : 'right', 15) +
+    '</button>' +
+    rowsHtml +
+  '</section>';
+}
+
+function renderList(r) {
+  if (!state) {
+    return '<div class="empty">' + icon('clock', 32) +
+      '<h2>Загружаю доску…</h2><p>Получаю последний снимок с сервера.</p></div>';
+  }
+  if (boardView.query.trim()) return renderSearch(r);
+
+  var orphans = visibleOrphans();
+  var dupMap = duplicateTitleMap(r.list);
+  var labeller = buildRepoLabeller(distinctRepos((state && state.items) || []));
+  var f = boardView.filters;
+
+  if (!r.list.length && !orphans.length) {
+    if (!state.generated) {
+      return '<div class="empty">' + icon('clock', 32) +
+        '<h2>Первый опрос GitHub ещё идёт…</h2>' +
+        '<p>Доска заполнится автоматически, как только сборщик завершит первый проход.</p></div>';
+    }
+    var zeroCall = f.turn === 'call' && !f.repo && !f.kind && !f.unread && !f.hidden;
+    return '<div class="empty">' + icon(zeroCall ? 'tick' : 'search', 32) +
+      '<h2>' + (zeroCall ? 'Сейчас никто не ждёт твоего ответа' : 'Карточек не найдено') + '</h2>' +
+      '<p>' + (zeroCall ? 'Свою работу можно разобрать отдельно.' : 'Попробуй снять один из фильтров.') + '</p>' +
+      (zeroCall ? control('turn', 'branch', 'Своя работа', 'mine') : control('home', 'reset', 'Сбросить фильтры')) +
+    '</div>';
+  }
+
+  if (f.hidden && !boardView.sortTime) {
+    var groups = [
+      ['Отложено', function (c) { return c.hidden === 'snooze'; }],
+      ['До нового события', function (c) { return c.hidden === 'mute'; }],
+      ['Навсегда', function (c) { return c.hidden === 'forever'; }]
+    ];
+    return groups.map(function (spec) {
+      var items = r.list.filter(spec[1]);
+      if (!items.length) return '';
+      return '<section class="searchgroup"><h2>' + esc(spec[0]) + ' ' + countBadge(items.length) +
+        '</h2>' + items.map(function (c) { return renderRow(c, false, dupMap, labeller); }).join('') +
+        '</section>';
+    }).join('');
+  }
+
+  if (boardView.sortTime) {
+    return '<div class="flatlist">' +
+      r.list.map(function (c) { return renderRow(c, false, dupMap, labeller); }).join('') +
+      renderOrphansSection(orphans) +
+    '</div>';
+  }
+
+  var sections = TURN_KEYS.map(function (k) {
+    var matches = r.list.filter(function (c) { return itemBucket(c) === k; });
+    if (!matches.length) return '';
+    var meta = TURNS[k];
+    var open = f.turn === k ? true : !boardView.folded[k];
+    return '<section class="group">' +
+      '<button type="button" class="sectionhead" data-do="fold" data-val="' + esc(k) +
+        '" aria-expanded="' + open + '">' +
+        '<span class="' + meta[2] + '">' + icon(meta[1], 17) + '</span>' +
+        esc(meta[0]) + ' ' + countBadge(matches.length) +
+        icon(open ? 'down' : 'right', 15) +
+      '</button>' +
+      (open ? groupRows(matches, dupMap, labeller) : '') +
+    '</section>';
+  }).join('');
+
+  return sections + renderOrphansSection(orphans) +
+    '<div class="mobile-foot">' + esc(footBits().join(' · ')) + '</div>';
+}
+
+function renderMatrix() {
+  if (!state) {
+    return '<div class="matrix"><div class="empty">' + icon('clock', 32) +
+      '<h2>Загружаю проекты…</h2></div></div>';
+  }
+  var items = shownItems();
+  var hidCount = hiddenItems().length;
+  var repoList = distinctRepos(items);
+
+  function cell(repo, turnKey) {
+    var n = items.filter(function (c) {
+      return (!repo || c.repo === repo) && (!turnKey || itemBucket(c) === turnKey);
+    }).length;
+    var label = turnKey ? TURNS[turnKey][0] : 'Всего';
+    if (!n) return '<span class="blank">—</span>';
+    var tone = turnKey ? TURNS[turnKey][2] : 'total';
+    return '<button type="button" class="cell ' + tone + '" data-do="cell" data-val="' +
+      esc((repo || '') + '|' + (turnKey || '')) + '" aria-label="' +
+      esc((repo || 'Все проекты') + ' · ' + label + ' · ' + n) + '">' +
+      '<span class="mobilelabel">' + esc(label) + '</span><b>' + n + '</b></button>';
+  }
+
+  function line(repo) {
+    var slash = repo.indexOf('/');
+    var owner = slash >= 0 ? repo.slice(0, slash) : '';
+    var name = slash >= 0 ? repo.slice(slash + 1) : repo;
+    var hasCall = repo && items.some(function (c) { return c.repo === repo && itemBucket(c) === 'call'; });
+    return '<div class="mrow ' + (!repo ? 'footrow' : '') + '">' +
+      '<button type="button" data-do="cell" data-val="' + esc((repo || '') + '|') + '" class="project">' +
+        (repo
+          ? '<span class="projecticon ' + (hasCall ? 'orange' : '') + '">' + icon('repo', 18) + '</span>' +
+            '<span class="pname"><b>' + esc(name) + '</b>' + (owner ? '<small>' + esc(owner) + '</small>' : '') + '</span>'
+          : 'Все проекты') +
+      '</button>' +
+      TURN_KEYS.map(function (k) { return cell(repo, k); }).join('') +
+      cell(repo, '') +
+    '</div>';
+  }
+
+  if (!repoList.length) {
+    return '<div class="matrix">' +
+      '<div class="headline"><h1>Проекты ' + countBadge(0) + '</h1></div>' +
+      '<div class="empty">' + icon('stack', 32) +
+        '<h2>' + (hidCount ? 'Все карточки сейчас скрыты' : 'Активных проектов пока нет') + '</h2>' +
+        (hidCount ? '<p>В скрытых лежит ' + hidCount + '.</p>' + control('hidden', 'eyeoff', 'Открыть скрытые · ' + hidCount) : '') +
+      '</div></div>';
+  }
+
+  return '<div class="matrix">' +
+    '<div class="headline"><h1>Проекты ' + countBadge(repoList.length) + '</h1>' +
+      (hidCount ? control('hidden', 'eyeoff', 'Скрытые · ' + hidCount, '', 'flat small') : '') +
+    '</div>' +
+    '<p>Выбери число, чтобы открыть эти карточки в очереди. Скрытые карточки сюда не входят.</p>' +
+    '<div class="table">' +
+      '<div class="mrow mhead"><span>Репозиторий</span>' +
+        TURN_KEYS.map(function (k) {
+          return '<span><i class="' + TURNS[k][2] + '">' + icon(TURNS[k][1], 18) + '</i>' + esc(TURNS[k][0]) + '</span>';
+        }).join('') +
+        '<span>Всего</span>' +
+      '</div>' +
+      repoList.map(line).join('') +
+      line('') +
+    '</div>' +
+    '<div class="mobile-foot">' + esc(footBits().join(' · ')) + '</div>' +
+  '</div>';
 }
