@@ -162,10 +162,33 @@ the one `gh` is already using.
 GITHUB_ZOO_HOST=user@host ./deploy.sh
 ```
 
-Runs the tests, copies the tree, records the deployed commit in `VERSION` —
-shown in the dashboard footer, so prod and repository can never quietly
-disagree — re-runs `install.sh` on the host, so the systemd unit (and its
-watchdog) always matches the code, and checks the API answers.
+By default the script copies the working tree to the host without publishing to Git.
+It records the release in `VERSION`, runs `install.sh` and checks that the API responds.
+
+### Push to main after a successful deployment
+
+Enable automatic pushes once in the local clone you deploy from.
+Both clones need a clean `main` branch and the same `origin` URL.
+Locally you need ShellCheck, Node.js, Python 3 with pytest and write access to `origin`.
+The SSH user on the host must be able to run the installer with `sudo -n`.
+
+```bash
+git config --local github-zoo.autoPushHost user@host
+```
+
+For each release, commit your changes on local `main` and run `./deploy.sh`.
+The script tests and deploys that commit. It waits for a new GitHub poll
+without errors or warnings and checks the service, API and dashboard files.
+Only then does local Git push the verified commit to `origin/main` without rewriting history.
+
+If installation or verification fails, the script tries to restore the previous release.
+If the push fails, the verified release stays on the host. Compare the branches,
+resolve the problem and run `./deploy.sh` again.
+
+Automatic pushes apply to the configured host, directory `/opt/github-zoo` and port `8817`.
+If you set `GITHUB_ZOO_DIR` or `GITHUB_ZOO_PORT`, use `git config --local` to store the same
+values in `github-zoo.autoPushDir` and `github-zoo.autoPushPort`.
+To disable automatic pushes, run `git config --local --unset github-zoo.autoPushHost`.
 
 ## Cost
 
