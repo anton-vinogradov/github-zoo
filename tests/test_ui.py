@@ -504,6 +504,7 @@ def test_background_refresh_under_unread_filter_keeps_open_card_and_hidden_searc
     assert got["autoSelected"] == "me/r#10"
     assert got["selectedAfterBg"] == "me/r#10"
     assert "вне текущих фильтров" in got["panelAfterBg"]
+    assert 'data-do="open" data-val="me/r#12"' in got["hiddenSearchHtml"]
     assert "feat-12 → main" not in got["hiddenSearchHtml"]
 
 
@@ -607,8 +608,8 @@ def test_archive_time_sort_and_detail_use_raw_activity_timestamp_consistently():
           reasons: [{ code: 'reviewed', text: 'ждём автора', weight: 8 }]
         }
       });
-      const items = [mk(1, 45.8, 45.8), mk(2, 50, 120), mk(3, 80, 80)];
-      nextStateReply = { generated: now, login: 'me', items, summary: { archive: 3 } };
+      const items = [mk(1, 45.8, 45.8), mk(2, 50, 120), mk(3, 80, 80), mk(4, 49.8, 49.8)];
+      nextStateReply = { generated: now, login: 'me', items, summary: { archive: 4 } };
       bootWiring('http://zoo.local/#turn=archive&sort=time');
       await new Promise(r => setImmediate(r));
       const r = sandbox.computeResults();
@@ -619,10 +620,11 @@ def test_archive_time_sort_and_detail_use_raw_activity_timestamp_consistently():
         detail50: sandbox.renderDetail(items[1], r.list, false, true),
       };
     """)
-    assert got["sortedIds"] == ["o/r#1", "o/r#2", "o/r#3"]
+    assert got["sortedIds"] == ["o/r#1", "o/r#4", "o/r#2", "o/r#3"]
     assert ">1 месяц<" in got["rowTimes"][0]
     assert ">2 месяца<" in got["rowTimes"][1]
-    assert ">3 месяца<" in got["rowTimes"][2]
+    assert ">2 месяца<" in got["rowTimes"][2]
+    assert ">3 месяца<" in got["rowTimes"][3]
     assert "<dt>Без активности</dt><dd>1 месяц" in got["detail45"]
     assert "<dt>Активность</dt><dd>1 месяц назад</dd>" in got["detail45"]
     assert "Ход ждёт" not in got["detail45"]
