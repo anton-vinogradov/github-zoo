@@ -162,6 +162,7 @@ def test_pull_request_from_search():
         "__typename": "PullRequest", "id": "PR_1", "number": 13422,
         "title": "fix", "url": "https://github.com/apache/ignite/pull/13422",
         "state": "OPEN", "isDraft": False,
+        "baseRefName": "ignite-2.17", "headRefName": "ignite-29339-2.17",
         "createdAt": "2026-07-30T10:00:00Z", "updatedAt": "2026-07-31T17:55:28Z",
         "reviewDecision": "APPROVED",
         "author": {"login": "anton-vinogradov"},
@@ -178,7 +179,116 @@ def test_pull_request_from_search():
     assert got["labels"] == [{"name": "ise", "color": "ff0000"}]
     assert got["last_comment"]["login"] == "reviewer"
     assert got["review_decision"] == "APPROVED"
+    assert got["base_ref"] == "ignite-2.17"
+    assert got["head_ref"] == "ignite-29339-2.17"
     assert got["threads"] is None  # not fetched yet, and must not read as empty
+
+
+def test_light_query_requests_branches_only_on_pull_request():
+    pr_part, issue_part = collect.LIGHT_FIELDS.split("... on Issue")
+    assert "baseRefName" in pr_part and "headRefName" in pr_part
+    assert "baseRefName" not in issue_part and "headRefName" not in issue_part
+
+
+def test_issue_and_missing_pull_request_refs_default_to_empty():
+    issue = collect._light_item({
+        "__typename": "Issue", "id": "I_2", "number": 7, "title": "bug", "url": "",
+        "state": "OPEN", "createdAt": "2026-07-01T00:00:00Z",
+        "updatedAt": "2026-07-02T00:00:00Z", "author": {"login": "alex"},
+        "repository": {"nameWithOwner": "o/r", "isPrivate": False},
+        "labels": {"nodes": []}, "comments": {"totalCount": 0, "nodes": []},
+        "assignees": {"nodes": []},
+    }, "me")
+    pr_without_refs = collect._light_item({
+        "__typename": "PullRequest", "id": "PR_2", "number": 8, "title": "old", "url": "",
+        "state": "OPEN", "baseRefName": None, "headRefName": None,
+        "repository": {"nameWithOwner": "o/r", "isPrivate": False},
+    }, "me")
+    assert (issue["base_ref"], issue["head_ref"]) == ("", "")
+    assert (pr_without_refs["base_ref"], pr_without_refs["head_ref"]) == ("", "")
+
+
+def test_discussion_defaults_branches_to_empty():
+    class DiscClient:
+        def graphql(self, query):
+            return {"involved": {"nodes": [{
+                "number": 1, "title": "hello", "url": "u",
+                "createdAt": "2026-07-01T00:00:00Z", "updatedAt": "2026-07-02T00:00:00Z",
+                "isAnswered": False, "author": {"login": "me"},
+                "category": {"name": "General"}, "repository": {"nameWithOwner": "o/r"},
+            }]}}
+
+    disc = collect.discussions(DiscClient(), "me", [])["o/r#d1"]
+    assert (disc["base_ref"], disc["head_ref"]) == ("", "")
+
+
+def test_cached_open_pull_request_keeps_light_branches_without_detail_query():
+    updated_iso = "2026-07-31T17:55:28Z"
+    open_pr = {
+        "__typename": "PullRequest", "id": "PR_10", "number": 13938,
+        "title": "IGNITE-29339 WAL", "url": "u1", "state": "OPEN",
+        "baseRefName": "ignite-2.17", "headRefName": "ignite-29339-backport",
+        "updatedAt": updated_iso, "author": {"login": "me"},
+        "repository": {"nameWithOwner": "apache/ignite", "isPrivate": False},
+    }
+
+    class Client:
+        def graphql(self, query, variables=None):
+            assert "pullRequest(number:" not in query
+            if variables and "involves:me is:open" in variables.get("query", ""):
+                return {"search": {"nodes": [open_pr]}}
+            if "type: DISCUSSION" in query:
+                return {"involved": {"nodes": []}}
+            return {"search": {"nodes": []}}
+
+        def rest(self, path, conditional=False, params=None):
+            return [], False
+
+    cache = {
+        "_repos": [],
+        "_repos_at": collect.now(),
+        "apache/ignite#13938": {
+            "updated": collect.ts(updated_iso),
+            "detail": {"threads": [], "reviews": [], "review_requests": [],
+                       "head_at": collect.ts(updated_iso),
+                       "ci": {"state": "SUCCESS", "failed": [], "pending": 0, "total": 1}},
+        },
+    }
+    cfg = {"watch_forks": False, "watch_stars": False, "done_days": 0}
+    got = collect.collect(Client(), "me", cfg, cache)["items"]["apache/ignite#13938"]
+
+    assert (got["base_ref"], got["head_ref"]) == ("ignite-2.17", "ignite-29339-backport")
+    assert got["ci"]["state"] == "SUCCESS"
+
+
+def test_closed_pull_request_keeps_light_branches():
+    updated_iso = "2026-07-31T17:55:28Z"
+    closed_pr = {
+        "__typename": "PullRequest", "id": "PR_11", "number": 13897,
+        "title": "IGNITE-29339 WAL", "url": "u2", "state": "MERGED", "merged": True,
+        "baseRefName": "master", "headRefName": "ignite-29339",
+        "updatedAt": updated_iso, "mergedAt": updated_iso, "author": {"login": "alex"},
+        "repository": {"nameWithOwner": "apache/ignite", "isPrivate": False},
+    }
+
+    class Client:
+        def graphql(self, query, variables=None):
+            assert "pullRequest(number:" not in query
+            if variables and "is:closed" in variables.get("query", ""):
+                return {"search": {"nodes": [closed_pr]}}
+            if "type: DISCUSSION" in query:
+                return {"involved": {"nodes": []}}
+            return {"search": {"nodes": []}}
+
+        def rest(self, path, conditional=False, params=None):
+            return [], False
+
+    cache = {"_repos": [], "_repos_at": collect.now()}
+    cfg = {"watch_forks": False, "watch_stars": False, "done_days": 7}
+    got = collect.collect(Client(), "me", cfg, cache)["items"]["apache/ignite#13897"]
+
+    assert (got["base_ref"], got["head_ref"]) == ("master", "ignite-29339")
+    assert got["threads"] == []
 
 
 def test_a_deleted_author_does_not_crash():

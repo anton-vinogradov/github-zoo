@@ -41,7 +41,7 @@ LIGHT_FIELDS = """
   __typename
   ... on PullRequest {
     id number title url state isDraft createdAt updatedAt reviewDecision
-    merged mergedAt closedAt
+    merged mergedAt closedAt baseRefName headRefName
     # Who reviewed, from the cheap fields — the full review list belongs to the
     # detail pass, which is skipped for closed pull requests, so an approval
     # landing minutes before a merge would otherwise have no name.
@@ -241,6 +241,8 @@ def _light_item(node: dict, login: str) -> dict | None:
         "closed_at": ts(node.get("mergedAt") or node.get("closedAt")),
         "close_reason": node.get("stateReason"),
         "draft": bool(node.get("isDraft")),
+        "base_ref": node.get("baseRefName") or "",
+        "head_ref": node.get("headRefName") or "",
         "author": author,
         "mine": author == login,
         "created": ts(node.get("createdAt")),
@@ -419,6 +421,8 @@ def discussions(client, login: str, repos: list[str]) -> dict:
             "closed_at": 0.0,
             "close_reason": None,
             "draft": False,
+            "base_ref": "",
+            "head_ref": "",
             "author": author,
             "mine": author == login,
             "created": ts(node.get("createdAt")),
