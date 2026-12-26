@@ -18,6 +18,8 @@ var headerEl = document.querySelector('.app-header');
 var narrowMedia = window.matchMedia('(max-width: 1140px)');
 var pinCardInUrl = false;
 var currentExamples = [];
+var lastNavItems = [];
+var firstPollTimer = null;
 
 function isNarrow() {
   return narrowMedia.matches;
@@ -58,6 +60,7 @@ function parseUrlHash() {
   if (inputEl) inputEl.value = boardView.query;
 
   var cardId = params.get('card') || '';
+  boardView.missingCardId = null;
   if (cardId) {
     boardView.selectedId = cardId;
     boardView.coldCardPending = true;
@@ -74,12 +77,18 @@ function cloneSetMap(obj) {
   return out;
 }
 
+function effectiveUrlCard() {
+  if (!pinCardInUrl && !isNarrow()) return null;
+  return boardView.selectedId || boardView.missingCardId || null;
+}
+
 function snapshotHistory(cardOverride) {
-  var card = cardOverride !== undefined ? cardOverride : (pinCardInUrl || isNarrow() ? boardView.selectedId : null);
+  var card = cardOverride !== undefined ? cardOverride : effectiveUrlCard();
   return {
     board: true,
     card: card,
-    pinCard: pinCardInUrl,
+    missingCardId: card && boardView.missingCardId === card ? card : null,
+    pinCard: Boolean(pinCardInUrl || card),
     filters: {
       turn: boardView.filters.turn,
       repo: boardView.filters.repo,
@@ -120,7 +129,7 @@ function buildHashUrl(snap) {
 }
 
 function recordHistory(push, cardOverride) {
-  if (!state) return;
+  if (!isSnapshotReady()) return;
   var snap = snapshotHistory(cardOverride);
   var prevOpened = Boolean(history.state && history.state.opened);
   snap.opened = Boolean(push || (snap.card && isNarrow() && prevOpened));
@@ -141,8 +150,18 @@ function restoreHistory(snap) {
   boardView.mode = snap.mode === 'matrix' ? 'matrix' : 'queue';
   boardView.query = snap.query || '';
   if (inputEl) inputEl.value = boardView.query;
-  boardView.selectedId = snap.card || null;
-  pinCardInUrl = Boolean(snap.pinCard || snap.card);
+
+  var requestedCard = snap.card || null;
+  pinCardInUrl = Boolean(snap.pinCard || requestedCard);
+  boardView.missingCardId = null;
+  if (requestedCard) {
+    boardView.selectedId = requestedCard;
+    boardView.coldCardPending = true;
+  } else {
+    boardView.selectedId = null;
+    boardView.coldCardPending = false;
+  }
+
   boardView.showHidden = Boolean(snap.showHidden);
   boardView.beforeSearch = snap.beforeSearch || null;
   boardView.returnToProjects = Boolean(snap.returnToProjects);
@@ -152,33 +171,43 @@ function restoreHistory(snap) {
   boardView.expanded = cloneSetMap(snap.expanded);
   boardView.folded = cloneSetMap(snap.folded);
   hideTips();
-  renderBoard(false, { skipRecord: false });
+  renderBoard(false, { skipRecord: true });
   if (mainEl) mainEl.scrollTop = snap.scroll || 0;
   recordHistory(false);
-  if (boardView.selectedId && isNarrow()) {
+  if ((boardView.selectedId || boardView.missingCardId) && isNarrow()) {
     var closeBtn = panelEl.querySelector('[data-do="close"]');
     if (closeBtn) closeBtn.focus({ preventScroll: true });
   }
 }
 
 function resolveColdCard() {
-  if (!boardView.coldCardPending || !state) return;
+  if (!boardView.coldCardPending || !isSnapshotReady()) return;
   boardView.coldCardPending = false;
-  var target = findItemById(boardView.selectedId);
+  var targetId = boardView.selectedId;
+  if (!targetId) return;
+  if (boardView.mode === 'matrix') boardView.mode = 'queue';
+
+  var target = findItemById(targetId);
   if (!target) {
+    boardView.missingCardId = targetId;
     boardView.selectedId = null;
-    pinCardInUrl = false;
+    pinCardInUrl = true;
     return;
   }
+
+  boardView.missingCardId = null;
+  pinCardInUrl = true;
   if (target.hidden && !boardView.filters.hidden) {
-    if (boardView.query.trim()) boardView.showHidden = true;
-    else boardView.filters.hidden = true;
+    if (boardView.query.trim()) {
+      boardView.showHidden = true;
+    } else if (!activeFilterCount()) {
+      boardView.filters.hidden = true;
+    }
   }
   var bucket = itemBucket(target);
   delete boardView.folded[bucket];
   var sig = ciClusterSignature(target);
   if (sig) boardView.expanded[sig] = true;
-  if (boardView.mode === 'matrix') boardView.mode = 'queue';
 }
 
 /* ---------- rendering ---------- */
@@ -242,36 +271,51 @@ function renderBoard(resetScroll, opts) {
   if (resetScroll === undefined) resetScroll = true;
   opts = opts || {};
 
-  if (state && boardView.coldCardPending) resolveColdCard();
+  var ready = isSnapshotReady();
+  if (ready && boardView.coldCardPending) resolveColdCard();
 
   var isProjects = boardView.mode === 'matrix';
   var r = computeResults();
+  var streamView = isProjects ? { html: '', navItems: [] } : buildStreamView(r);
+  lastNavItems = streamView.navItems;
 
   if (isProjects) {
     boardView.selectedId = null;
+    boardView.missingCardId = null;
     pinCardInUrl = false;
-  } else if (state) {
-    var existsInList = r.list.some(function (c) { return c.id === boardView.selectedId; });
-    var keepMobileOpen = opts.preserveOpenCard && isNarrow() && Boolean(findItemById(boardView.selectedId));
-    if (boardView.selectedId && !existsInList && !keepMobileOpen) {
-      boardView.selectedId = null;
-      pinCardInUrl = false;
-    }
-    if (!boardView.selectedId && !isNarrow() && r.list.length && !opts.noAutoSelect && !boardView.query.trim()) {
-      var firstCandidate = r.list[0];
-      var firstSig = ciClusterSignature(firstCandidate);
-      var inCollapsedCluster = firstSig && !boardView.expanded[firstSig] &&
-        r.list.filter(function (x) { return ciClusterSignature(x) === firstSig; }).length >= 3;
-      var inFoldedGroup = Boolean(boardView.folded[itemBucket(firstCandidate)]) &&
-        boardView.filters.turn !== itemBucket(firstCandidate);
-      if (!inCollapsedCluster && !inFoldedGroup) {
-        boardView.selectedId = firstCandidate.id;
+  } else if (ready) {
+    if (boardView.missingCardId) {
+      var arrived = findItemById(boardView.missingCardId);
+      if (arrived) {
+        boardView.selectedId = arrived.id;
+        boardView.missingCardId = null;
       }
+    }
+    if (boardView.selectedId) {
+      var itemInSnapshot = findItemById(boardView.selectedId);
+      var inVisibleRows = lastNavItems.some(function (c) { return c.id === boardView.selectedId; });
+      if (!itemInSnapshot) {
+        if (pinCardInUrl) {
+          boardView.missingCardId = boardView.selectedId;
+          boardView.selectedId = null;
+        } else {
+          boardView.selectedId = null;
+        }
+      } else if (!inVisibleRows && !pinCardInUrl && !opts.preserveOpenCard) {
+        boardView.selectedId = null;
+      }
+    }
+    if (!boardView.selectedId && !boardView.missingCardId && !pinCardInUrl &&
+        !isNarrow() && lastNavItems.length && !opts.noAutoSelect && !boardView.query.trim()) {
+      boardView.selectedId = lastNavItems[0].id;
     }
   }
 
-  var activeItem = !isProjects && state ? findItemById(boardView.selectedId) : null;
-  document.body.classList.toggle('haspanel', Boolean(activeItem));
+  var activeItem = !isProjects && ready && boardView.selectedId ? findItemById(boardView.selectedId) : null;
+  var showMissing = !isProjects && ready && !activeItem && Boolean(boardView.missingCardId);
+  var hasPanel = Boolean(activeItem || showMissing);
+
+  document.body.classList.toggle('haspanel', hasPanel);
   document.body.classList.toggle('projects', isProjects);
 
   ['queue', 'matrix'].forEach(function (m) {
@@ -290,23 +334,39 @@ function renderBoard(resetScroll, opts) {
 
   railEl.hidden = isProjects;
   railEl.innerHTML = isProjects ? '' : railBody();
-  mainEl.innerHTML = isProjects
-    ? renderMatrix()
-    : (renderToolbar(r) + '<div class="stream">' + renderList(r) + '</div>');
+
+  if (isProjects) {
+    mainEl.innerHTML = renderMatrix();
+  } else {
+    // Re-build stream HTML only if auto-selection changed selectedId after streamView was built.
+    if (activeItem && !streamView.html.includes('chosen') &&
+        lastNavItems.some(function (c) { return c.id === activeItem.id; })) {
+      streamView = buildStreamView(r);
+      lastNavItems = streamView.navItems;
+    }
+    mainEl.innerHTML = renderToolbar(r) + '<div class="stream">' + streamView.html + '</div>';
+  }
 
   if (statusEl) {
     statusEl.textContent = isProjects ? 'Проекты' : ('Карточек в списке — ' + r.list.length);
   }
 
-  panelEl.hidden = !activeItem;
-  panelEl.innerHTML = activeItem ? renderDetail(activeItem, r.list, isNarrow()) : '';
+  panelEl.hidden = !hasPanel;
+  if (activeItem) {
+    var inScopeList = r.list.some(function (c) { return c.id === activeItem.id; });
+    panelEl.innerHTML = renderDetail(activeItem, lastNavItems, isNarrow(), inScopeList);
+  } else if (showMissing) {
+    panelEl.innerHTML = renderMissingCardDetail(boardView.missingCardId, isNarrow());
+  } else {
+    panelEl.innerHTML = '';
+  }
   panelEl.scrollTop = opts.preservePanelScroll ? prevPanelScroll : 0;
 
   if (resetScroll) mainEl.scrollTop = 0;
   else mainEl.scrollTop = prevMainScroll;
 
-  setOverlay(Boolean(activeItem));
-  if (!opts.skipRecord) recordHistory(false);
+  setOverlay(hasPanel);
+  if (!opts.skipRecord && ready) recordHistory(false);
 }
 
 /* ---------- card selection & closing ---------- */
@@ -314,10 +374,11 @@ function renderBoard(resetScroll, opts) {
 function selectItem(id) {
   var item = findItemById(id);
   if (!item) return;
-  var enteringMobile = isNarrow() && !boardView.selectedId;
+  var enteringMobile = isNarrow() && !boardView.selectedId && !boardView.missingCardId;
   if (enteringMobile) recordHistory(false, null);
 
   boardView.selectedId = id;
+  boardView.missingCardId = null;
   pinCardInUrl = true;
   document.body.classList.add('haspanel');
 
@@ -329,8 +390,9 @@ function selectItem(id) {
   }
 
   var r = computeResults();
+  var inScopeList = r.list.some(function (c) { return c.id === item.id; });
   panelEl.hidden = false;
-  panelEl.innerHTML = renderDetail(item, r.list, isNarrow());
+  panelEl.innerHTML = renderDetail(item, lastNavItems, isNarrow(), inScopeList);
   panelEl.scrollTop = 0;
   setOverlay(true);
   recordHistory(enteringMobile, id);
@@ -348,6 +410,7 @@ function closeItem() {
   }
   var prevId = boardView.selectedId;
   boardView.selectedId = null;
+  boardView.missingCardId = null;
   pinCardInUrl = false;
   panelEl.hidden = true;
   panelEl.innerHTML = '';
@@ -414,11 +477,22 @@ function load(opts) {
   opts = opts || {};
   var isBg = Boolean(opts.background);
   return api('/api/state').then(function (data) {
-    var firstLoad = !state;
+    var wasReady = isSnapshotReady();
     state = data;
+    var nowReady = isSnapshotReady();
     showProblems();
     showWaiting(calling(state.summary));
-    if (firstLoad) {
+
+    if (!nowReady) {
+      renderBoard(false, { skipRecord: true });
+      clearTimeout(firstPollTimer);
+      firstPollTimer = setTimeout(function () {
+        if (!isSnapshotReady()) load({ background: true });
+      }, 2000);
+      return;
+    }
+
+    if (!wasReady) {
       if (history.state && history.state.board) {
         restoreHistory(history.state);
       } else {
@@ -437,19 +511,26 @@ function load(opts) {
 }
 
 function runServerAction(path, body, okText, closeCardAfter) {
+  var actionItemId = (body && body.id) ? String(body.id) : null;
   api(path, body).then(function (r) {
     if (r && r.ok) {
       toast(okText);
-      var shouldPopMobile = Boolean(closeCardAfter && isNarrow() && history.state && history.state.opened);
-      if (closeCardAfter && !shouldPopMobile) {
-        boardView.selectedId = null;
-        pinCardInUrl = false;
-      }
-      return load({ background: !closeCardAfter || shouldPopMobile }).then(function () {
-        if (shouldPopMobile) {
+      return load({ background: true }).then(function () {
+        var stillSelected = Boolean(
+          closeCardAfter &&
+          actionItemId &&
+          boardView.selectedId === actionItemId &&
+          !boardView.missingCardId
+        );
+        if (!stillSelected) return;
+        if (isNarrow() && history.state && history.state.opened) {
           boardView.selectedId = null;
           pinCardInUrl = false;
           history.back();
+        } else {
+          boardView.selectedId = null;
+          pinCardInUrl = false;
+          renderBoard(false, { noAutoSelect: true });
         }
       });
     }
@@ -492,6 +573,7 @@ function changeQuery(val) {
     boardView.beforeSearch = {
       mode: boardView.mode,
       selectedId: boardView.selectedId,
+      missingCardId: boardView.missingCardId,
       pinCard: pinCardInUrl,
       scroll: mainEl.scrollTop
     };
@@ -519,6 +601,7 @@ function changeQuery(val) {
     }
     boardView.mode = prior.mode;
     boardView.selectedId = isNarrow() ? null : prior.selectedId;
+    boardView.missingCardId = isNarrow() ? null : (prior.missingCardId || null);
     pinCardInUrl = isNarrow() ? false : Boolean(prior.pinCard);
     boardView.beforeSearch = null;
     boardView.query = '';
@@ -536,18 +619,21 @@ function changeQuery(val) {
   }
   boardView.mode = 'queue';
   boardView.selectedId = null;
+  boardView.missingCardId = null;
   pinCardInUrl = false;
   renderBoard(true);
 }
 
 function resetScope() {
   boardView.selectedId = null;
+  boardView.missingCardId = null;
   pinCardInUrl = false;
+  boardView.coldCardPending = false;
   boardView.showHidden = false;
   boardView.expanded = {};
   boardView.folded = { archive: boardView.filters.turn !== 'archive', orphans: true };
   if (boardView.beforeSearch) {
-    boardView.beforeSearch = { mode: 'queue', selectedId: null, pinCard: false, scroll: 0 };
+    boardView.beforeSearch = { mode: 'queue', selectedId: null, missingCardId: null, pinCard: false, scroll: 0 };
   }
   renderBoard(true);
 }
@@ -560,6 +646,7 @@ function showMatrix(fromCell) {
   boardView.showHidden = false;
   boardView.beforeSearch = null;
   boardView.selectedId = null;
+  boardView.missingCardId = null;
   pinCardInUrl = false;
   renderBoard(true);
   if (fromCell) {
@@ -640,11 +727,13 @@ function onAction(act, v) {
     return;
   }
   if (act === 'hidden') {
-    var nextHidden = !boardView.filters.hidden;
+    var fromMatrix = boardView.mode === 'matrix';
+    var nextHidden = fromMatrix ? true : !boardView.filters.hidden;
+    if (fromMatrix) boardView.matrixScroll = mainEl.scrollTop;
     boardView.filters = startFilters();
     boardView.filters.hidden = nextHidden;
     boardView.mode = 'queue';
-    boardView.returnToProjects = false;
+    boardView.returnToProjects = fromMatrix;
     resetScope();
     return;
   }
@@ -666,6 +755,7 @@ function onAction(act, v) {
   if (act === 'include') {
     boardView.showHidden = !boardView.showHidden;
     boardView.selectedId = null;
+    boardView.missingCardId = null;
     pinCardInUrl = false;
     renderBoard(false);
     return;
@@ -688,6 +778,7 @@ function onAction(act, v) {
     boardView.expanded = {};
     boardView.folded = { archive: boardView.filters.turn !== 'archive', orphans: true };
     boardView.selectedId = null;
+    boardView.missingCardId = null;
     pinCardInUrl = false;
     renderBoard(true);
     return;
@@ -698,9 +789,8 @@ function onAction(act, v) {
     } else {
       boardView.folded[v] = true;
       var cur = findItemById(boardView.selectedId);
-      if (cur && itemBucket(cur) === v) {
+      if (cur && itemBucket(cur) === v && !pinCardInUrl) {
         boardView.selectedId = null;
-        pinCardInUrl = false;
       }
     }
     renderBoard(false);
@@ -710,9 +800,8 @@ function onAction(act, v) {
     if (boardView.expanded[v]) {
       delete boardView.expanded[v];
       var sel = findItemById(boardView.selectedId);
-      if (sel && ciClusterSignature(sel) === v) {
+      if (sel && ciClusterSignature(sel) === v && !pinCardInUrl) {
         boardView.selectedId = null;
-        pinCardInUrl = false;
       }
     } else {
       boardView.expanded[v] = true;
@@ -723,17 +812,15 @@ function onAction(act, v) {
   if (act === 'open') { selectItem(v); return; }
   if (act === 'close') { closeItem(); return; }
   if (act === 'prev' || act === 'next') {
-    var visible = computeResults().list;
     var curIdx = -1;
-    for (var i = 0; i < visible.length; i++) {
-      if (visible[i].id === boardView.selectedId) { curIdx = i; break; }
+    for (var i = 0; i < lastNavItems.length; i++) {
+      if (lastNavItems[i].id === boardView.selectedId) { curIdx = i; break; }
     }
-    var target = visible[curIdx + (act === 'next' ? 1 : -1)];
+    if (curIdx < 0) return;
+    var target = lastNavItems[curIdx + (act === 'next' ? 1 : -1)];
     if (!target) return;
-    delete boardView.folded[itemBucket(target)];
-    var sig = ciClusterSignature(target);
-    if (sig) boardView.expanded[sig] = true;
     boardView.selectedId = target.id;
+    boardView.missingCardId = null;
     pinCardInUrl = true;
     renderBoard(false);
     var chosenEl = mainEl.querySelector('.chosen');
@@ -832,7 +919,7 @@ function wireEvents() {
         e.preventDefault();
         hideTips();
         inputEl.blur();
-      } else if (boardView.selectedId !== null) {
+      } else if (boardView.selectedId !== null || boardView.missingCardId !== null) {
         e.preventDefault();
         closeItem();
       } else if (boardView.query.trim()) {
@@ -882,7 +969,16 @@ function wireEvents() {
       boardView.filters = startFilters();
       boardView.mode = 'queue';
       boardView.query = '';
+      if (inputEl) inputEl.value = '';
       boardView.selectedId = null;
+      boardView.missingCardId = null;
+      boardView.showHidden = false;
+      boardView.sortTime = false;
+      boardView.beforeSearch = null;
+      boardView.returnToProjects = false;
+      boardView.coldCardPending = false;
+      boardView.expanded = {};
+      boardView.folded = { archive: true, orphans: true };
       pinCardInUrl = false;
       parseUrlHash();
       renderBoard(false);

@@ -116,13 +116,34 @@ function renderNotificationsHtml(item) {
   return '<div class="dsection"><div class="over">Уведомления</div><dl class="kv">' + rows + '</dl></div>';
 }
 
-function renderDetail(item, visibleList, isNarrow) {
+function renderMissingCardDetail(missingId, isNarrow) {
+  var ghUrl = cardIdToGithubUrl(missingId);
+  return '<div class="dhead">' +
+    (isNarrow ? control('close', 'back', 'К списку', '', 'backlist') : '') +
+    '<span class="over">Карточка не найдена</span>' +
+    '<div class="tools">' +
+      (isNarrow ? '' : icoBtn('close', 'x', 'Закрыть панель')) +
+    '</div>' +
+  '</div>' +
+  '<div class="dbody">' +
+    '<h2>Этой карточки нет в текущем снимке</h2>' +
+    '<div class="hideinfo"><span class="mono">' + esc(missingId) + '</span></div>' +
+    '<p style="margin:14px 0 20px;color:var(--body);line-height:1.5">Карточка не вошла в текущий снимок доски: возможно, она закрыта раньше порога done_days или относится к другому аккаунту.</p>' +
+    (ghUrl
+      ? '<a class="btn primary" href="' + esc(ghUrl) + '" target="_blank" rel="noopener noreferrer">' +
+          'Открыть на GitHub ' + icon('external', 16) +
+        '</a>'
+      : '') +
+  '</div>';
+}
+
+function renderDetail(item, navItems, isNarrow, inCurrentScope) {
   var v = item.verdict || {};
   var bucket = itemBucket(item);
   var meta = TURNS[bucket];
   var index = -1;
-  for (var i = 0; i < visibleList.length; i++) {
-    if (visibleList[i].id === item.id) { index = i; break; }
+  for (var i = 0; i < navItems.length; i++) {
+    if (navItems[i].id === item.id) { index = i; break; }
   }
 
   var turnText = meta[0];
@@ -148,6 +169,10 @@ function renderDetail(item, visibleList, isNarrow) {
         : '') +
       '</div>';
   }
+
+  var scopeBanner = inCurrentScope === false && !item.hidden
+    ? '<div class="hideinfo">Карточка вне текущих фильтров выборки</div>'
+    : '';
 
   var hideBanner = '';
   if (item.hidden) {
@@ -176,9 +201,25 @@ function renderDetail(item, visibleList, isNarrow) {
   });
 
   var dtWait = bucket === 'done' ? 'Закрыто' : bucket === 'archive' ? 'Без активности' : 'Ждёт';
-  var ddWait = bucket === 'done'
-    ? (ago(item.closed_at || v.waiting_since) + ' (' + when(item.closed_at || v.waiting_since) + ')')
-    : (days(v.waiting_days || 0) + (v.waiting_since ? ' (с ' + when(v.waiting_since) + ')' : ''));
+  var ddWait;
+  var extraTurnWaitRow = '';
+  if (bucket === 'done') {
+    ddWait = ago(item.closed_at || v.waiting_since) + ' (' + when(item.closed_at || v.waiting_since) + ')';
+  } else if (bucket === 'archive') {
+    var idleDays = v.abandoned_days !== undefined && v.abandoned_days !== null
+      ? v.abandoned_days
+      : (item.updated ? Math.max(0, (Date.now() / 1000 - item.updated) / 86400) : 0);
+    ddWait = days(idleDays) + (item.updated ? ' (с ' + when(item.updated) + ')' : '');
+    if (v.waiting_since && v.waiting_days !== undefined && Math.floor(v.waiting_days) !== Math.floor(idleDays)) {
+      extraTurnWaitRow = '<dt>Ход ждёт</dt><dd>' +
+        esc(days(v.waiting_days || 0) + ' (с ' + when(v.waiting_since) + ')') + '</dd>';
+    }
+  } else {
+    var pressureNote = v.stale ? ' · залежалось' : v.rotting ? ' · протух' : '';
+    ddWait = days(v.waiting_days || 0) +
+      (v.waiting_since ? ' (с ' + when(v.waiting_since) + ')' : '') +
+      pressureNote;
+  }
 
   var branchRow = '';
   if (item.kind === 'pr' && (item.head_ref || item.base_ref)) {
@@ -193,6 +234,7 @@ function renderDetail(item, visibleList, isNarrow) {
       esc(item.author || 'ghost') + '">@' + esc(item.author || 'ghost') + '</button></dd>' +
     branchRow +
     '<dt>' + esc(dtWait) + '</dt><dd>' + esc(ddWait) + '</dd>' +
+    extraTurnWaitRow +
     (item.updated ? '<dt>Активность</dt><dd>' + esc(ago(item.updated)) + '</dd>' : '') +
     (item.created ? '<dt>Создано</dt><dd>' + esc(when(item.created)) + '</dd>' : '') +
     (item.approvals && item.approvals.length
@@ -210,7 +252,7 @@ function renderDetail(item, visibleList, isNarrow) {
     '<span class="over">' + esc(kindTitle(item) + ' #' + item.number) + '</span>' +
     '<div class="tools">' +
       (index > 0 ? icoBtn('prev', 'left', 'Предыдущая карточка') : '') +
-      (index >= 0 && index < visibleList.length - 1 ? icoBtn('next', 'right', 'Следующая карточка') : '') +
+      (index >= 0 && index < navItems.length - 1 ? icoBtn('next', 'right', 'Следующая карточка') : '') +
       (isNarrow ? '' : icoBtn('close', 'x', 'Закрыть карточку')) +
     '</div>' +
   '</div>' +
@@ -220,6 +262,7 @@ function renderDetail(item, visibleList, isNarrow) {
     '<span class="turn ' + meta[2] + '">' + icon(meta[1], 16) + ' ' + esc(turnText) + '</span>' +
     (labelPills.length ? '<div class="dlabels">' + labelPills.join('') + '</div>' : '') +
     unreadHtml +
+    scopeBanner +
     hideBanner +
     whyHtml +
     renderThreadsHtml(item) +

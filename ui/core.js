@@ -100,6 +100,7 @@ var boardView = {
   mode: 'queue',
   query: '',
   selectedId: null,
+  missingCardId: null,
   showHidden: false,
   sortTime: false,
   returnToProjects: false,
@@ -110,6 +111,10 @@ var boardView = {
   folded: { archive: true, orphans: true },
   coldCardPending: false
 };
+
+function isSnapshotReady() {
+  return Boolean(state && state.generated);
+}
 
 /* ---------- dom ---------- */
 
@@ -204,7 +209,7 @@ function itemBucket(item) {
 
 function githubRef(query) {
   var q = String(query || '').trim();
-  var match = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9][a-z0-9-]*\/[a-z0-9_-][a-z0-9._-]*)\/(pull|issues|discussions)\/(\d+)(?:[/?#].*)?$/i.exec(q);
+  var match = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9][a-z0-9_-]*\/(?!\.\.?(?:\/|$))[a-z0-9._-]+)\/(pull|issues|discussions)\/(\d+)(?:[/?#].*)?$/i.exec(q);
   if (!match) return null;
   var kindMap = { pull: 'pr', issues: 'issue', discussions: 'discussion' };
   return {
@@ -212,6 +217,13 @@ function githubRef(query) {
     kind: kindMap[match[2].toLowerCase()],
     number: Number(match[3])
   };
+}
+
+function cardIdToGithubUrl(cardId) {
+  var m = /^([a-z0-9][a-z0-9_-]*\/(?!\.\.?(?:$|#))[a-z0-9._-]+)#(d?)(\d+)$/i.exec(String(cardId || '').trim());
+  if (!m) return '';
+  var seg = m[2].toLowerCase() === 'd' ? '/discussions/' : '/issues/';
+  return 'https://github.com/' + m[1] + seg + m[3];
 }
 
 function terms(query) {
@@ -228,7 +240,12 @@ function itemHaystack(item) {
   var v = item.verdict || {};
   var reasons = (v.reasons || []).map(function (r) { return r.text; }).join(' ');
   var labels = (item.labels || []).map(function (l) { return l.name; }).join(' ');
-  var failed = ((item.ci && item.ci.failed) || []).map(function (c) { return c.name; }).join(' ');
+  var ci = item.ci;
+  var failed = ((ci && ci.failed) || []).map(function (c) { return c.name; }).join(' ');
+  var ciStateText = '';
+  if (ci && ci.failed && ci.failed.length) ciStateText = 'ci красный сбой проверок упал';
+  else if (ci && ci.pending) ciStateText = 'ci идёт ждём проверки';
+  else if (ci && ci.total) ciStateText = 'ci прошёл зелёный';
   var approvals = (item.approvals || []).join(' ');
   var bucket = TURNS[itemBucket(item)][0];
   return [
@@ -244,6 +261,7 @@ function itemHaystack(item) {
     reasons,
     labels,
     failed,
+    ciStateText,
     approvals
   ].join(' ').toLowerCase();
 }

@@ -92,8 +92,14 @@ function navItem(act, name, n, glyphName, active, tone, val) {
 function footBits() {
   if (!state) return ['загрузка…'];
   var bits = [];
+  var s = state.summary || {};
   if (state.generated) bits.push('опрошено ' + ago(state.generated));
   else bits.push('первый опрос…');
+  if (s.stale) bits.push(s.stale + ' залежалось');
+  if (state.notification_count) {
+    bits.push(state.notification_count + ' ' +
+      plural(state.notification_count, 'уведомление', 'уведомления', 'уведомлений'));
+  }
   if (state.login) bits.push('как ' + state.login);
   if (state.took) bits.push(state.took + ' с');
   var b = state.budget || {};
@@ -308,7 +314,8 @@ function branchBadgeHtml(item, dupMap) {
 
 function extraSubline(item, searched) {
   var v = item.verdict || {};
-  var failedNames = ((item.ci && item.ci.failed) || []).map(function (c) { return c.name; }).join(', ');
+  var failedList = (item.ci && item.ci.failed) || [];
+  var failedNames = failedList.map(function (c) { return c.name; }).join(', ');
   if (!searched) {
     var r = primaryReason(item);
     if (r && r.code === 'ci' && failedNames) {
@@ -322,8 +329,11 @@ function extraSubline(item, searched) {
     if (hText.indexOf('<mark>') >= 0) snippets.push(hText);
   });
   if (failedNames) {
-    var hCi = highlight(failedNames);
-    if (hCi.indexOf('<mark>') >= 0 && snippets.join(' ').indexOf(failedNames) < 0) snippets.push(hCi);
+    var ciPhrase = 'CI красный: ' + failedNames;
+    var hCi = highlight(ciPhrase);
+    if (hCi.indexOf('<mark>') >= 0 && snippets.join(' ').indexOf(failedNames) < 0) {
+      snippets.push(hCi);
+    }
   }
   if (item.approvals && item.approvals.length) {
     var hApp = highlight('одобрил ' + item.approvals.join(', '));
@@ -340,11 +350,21 @@ function rowTimeHtml(item, showBucketName) {
   var v = item.verdict || {};
   var bucket = itemBucket(item);
   var prefix = showBucketName ? (TURNS[bucket][0] + ' · ') : '';
-  var waitStr = bucket === 'done'
-    ? ago(item.closed_at || v.waiting_since)
-    : shortWait(v.waiting_since || item.updated, v.waiting_days);
-  var cls = 'time' + (v.stale ? ' stale' : '');
-  return '<span class="' + cls + '">' + esc(prefix + waitStr) + '</span>';
+  var waitStr;
+  if (bucket === 'done') {
+    waitStr = ago(item.closed_at || v.waiting_since);
+  } else if (bucket === 'archive') {
+    waitStr = shortWait(item.updated, v.abandoned_days);
+  } else {
+    waitStr = shortWait(v.waiting_since || item.updated, v.waiting_days);
+  }
+  var cls = 'time' + (v.stale ? ' stale' : v.rotting ? ' rotting' : '');
+  var titleAttr = v.stale
+    ? ' title="Твой ход залежался"'
+    : v.rotting
+      ? ' title="Чужой ход без ответа дольше порога rot_days"'
+      : '';
+  return '<span class="' + cls + '"' + titleAttr + '>' + esc(prefix + waitStr) + '</span>';
 }
 
 function renderRow(item, exact, dupMap, labeller) {
@@ -353,7 +373,6 @@ function renderRow(item, exact, dupMap, labeller) {
   var q = boardView.query.trim();
   var searched = Boolean(q) && !githubRef(q);
   var repoText = q ? item.repo : (labeller ? labeller(item.repo) : currentLabelRepo(item.repo));
-  var numPrefix = item.kind === 'discussion' ? '#' + item.number : '#' + item.number;
   var unreadCount = v.unread || 0;
 
   return '<div class="entry">' +
@@ -362,7 +381,7 @@ function renderRow(item, exact, dupMap, labeller) {
       '<span class="sym ' + esc(item.kind) + '">' + icon(item.kind, 18) + '</span>' +
       '<span class="item">' +
         '<span class="metaline">' +
-          '<strong>' + highlight(numPrefix) + '</strong> ' +
+          '<strong>' + highlight('#' + item.number) + '</strong> ' +
           '<span class="rname" title="' + esc(item.repo) + '">' + highlight(repoText) + '</span>' +
           '<span class="author">' + highlight('@' + (item.author || 'ghost')) + '</span>' +
           branchBadgeHtml(item, dupMap) +
@@ -395,14 +414,24 @@ function ciClusterSignature(item) {
   for (var i = 0; i < reasons.length; i++) {
     if (reasons[i].weight && reasons[i].code !== 'ci') return '';
   }
-  var names = ci.failed.slice(0, 3).map(function (c) { return c.name; }).join(', ');
-  if (ci.failed.length > 3) names += ' +' + (ci.failed.length - 3);
-  return item.repo + '|ci|' + names;
+  var fullNames = ci.failed.map(function (c) { return c.name; }).slice().sort().join('\u0001');
+  return item.repo + '|ci|' + fullNames;
 }
 
-function groupRows(list, dupMap, labeller) {
+function ciClusterTitle(item) {
+  var failed = (item.ci && item.ci.failed) || [];
+  if (!failed.length) return 'CI красный';
+  var head = failed.slice(0, 3).map(function (c) { return c.name; }).join(', ');
+  if (failed.length > 3) head += ' и ещё ' + (failed.length - 3);
+  return head;
+}
+
+function buildBucketRowsHtml(list, dupMap, labeller, navItems) {
   if (boardView.filters.repo) {
-    return list.map(function (c) { return renderRow(c, false, dupMap, labeller); }).join('');
+    return list.map(function (c) {
+      navItems.push(c);
+      return renderRow(c, false, dupMap, labeller);
+    }).join('');
   }
   var clusters = {};
   list.forEach(function (c) {
@@ -415,11 +444,21 @@ function groupRows(list, dupMap, labeller) {
   return list.map(function (c) {
     var sig = ciClusterSignature(c);
     var series = sig ? clusters[sig] : null;
-    if (!series || series.length < 3) return renderRow(c, false, dupMap, labeller);
+    if (!series || series.length < 3) {
+      navItems.push(c);
+      return renderRow(c, false, dupMap, labeller);
+    }
     if (series[0] !== c) return '';
     var open = Boolean(boardView.expanded[sig]);
-    var checkText = sig.split('|ci|')[1] || 'CI красный';
+    var checkText = ciClusterTitle(c);
     var repoText = labeller ? labeller(c.repo) : currentLabelRepo(c.repo);
+    var innerHtml = '';
+    if (open) {
+      innerHtml = series.map(function (item) {
+        navItems.push(item);
+        return renderRow(item, false, dupMap, labeller);
+      }).join('');
+    }
     return '<button type="button" class="row series" data-do="expand" data-val="' + esc(sig) +
       '" aria-expanded="' + open + '">' +
       '<span class="sym red">' + icon('stack', 19) + '</span>' +
@@ -434,25 +473,26 @@ function groupRows(list, dupMap, labeller) {
         '<span class="time">' + (open ? 'Свернуть' : 'Показать все') + ' ' +
           icon(open ? 'down' : 'right', 14) + '</span>' +
       '</span>' +
-    '</button>' +
-    (open ? series.map(function (item) { return renderRow(item, false, dupMap, labeller); }).join('') : '');
+    '</button>' + innerHtml;
   }).join('');
 }
 
-function renderSearch(r) {
+function buildSearchView(r, navItems) {
   var q = boardView.query.trim();
   var ref = githubRef(q);
-  var allForDup = r.list.concat(boardView.showHidden ? r.hidden : []);
-  var dupMap = duplicateTitleMap(allForDup);
+  var dupMap = duplicateTitleMap(r.list);
   var labeller = buildRepoLabeller(distinctRepos((state && state.items) || []));
 
-  function rows(items) {
-    return items.map(function (c) { return renderRow(c, Boolean(ref), dupMap, labeller); }).join('');
+  function emitRows(items) {
+    return items.map(function (c) {
+      navItems.push(c);
+      return renderRow(c, Boolean(ref), dupMap, labeller);
+    }).join('');
   }
-  function group(title, items) {
+  function emitGroup(title, items) {
     if (!items.length) return '';
     return '<section class="searchgroup"><h2>' + esc(title) + ' ' + countBadge(items.length) +
-      '</h2>' + rows(items) + '</section>';
+      '</h2>' + emitRows(items) + '</section>';
   }
 
   var includeBtn = control(
@@ -485,14 +525,14 @@ function renderSearch(r) {
   }
 
   var visibleBlock = r.outside.length
-    ? group('По выбранным фильтрам', r.local) +
-      group(boardView.filters.hidden ? 'За пределами выборки' : 'Вне фильтров', r.outside)
-    : rows(r.local);
+    ? emitGroup('По выбранным фильтрам', r.local) +
+      emitGroup(boardView.filters.hidden ? 'За пределами выборки' : 'Вне фильтров', r.outside)
+    : emitRows(r.local);
 
   return '<div class="flatlist">' +
     visibleBlock +
     (r.hidden.length ? '<div class="extend">' + includeBtn + '</div>' : '') +
-    (boardView.showHidden ? group('Скрытые', r.hidden) : '') +
+    (boardView.showHidden ? emitGroup('Скрытые', r.hidden) : '') +
   '</div>';
 }
 
@@ -548,12 +588,26 @@ function renderOrphansSection(notes) {
   '</section>';
 }
 
-function renderList(r) {
+function buildStreamView(r) {
+  var navItems = [];
   if (!state) {
-    return '<div class="empty">' + icon('clock', 32) +
-      '<h2>Загружаю доску…</h2><p>Получаю последний снимок с сервера.</p></div>';
+    return {
+      html: '<div class="empty">' + icon('clock', 32) +
+        '<h2>Загружаю доску…</h2><p>Получаю последний снимок с сервера.</p></div>',
+      navItems: navItems
+    };
   }
-  if (boardView.query.trim()) return renderSearch(r);
+  if (!state.generated) {
+    return {
+      html: '<div class="empty">' + icon('clock', 32) +
+        '<h2>Первый опрос GitHub ещё идёт…</h2>' +
+        '<p>Доска заполнится автоматически, как только сборщик завершит первый проход.</p></div>',
+      navItems: navItems
+    };
+  }
+  if (boardView.query.trim()) {
+    return { html: buildSearchView(r, navItems), navItems: navItems };
+  }
 
   var orphans = visibleOrphans();
   var dupMap = duplicateTitleMap(r.list);
@@ -561,17 +615,15 @@ function renderList(r) {
   var f = boardView.filters;
 
   if (!r.list.length && !orphans.length) {
-    if (!state.generated) {
-      return '<div class="empty">' + icon('clock', 32) +
-        '<h2>Первый опрос GitHub ещё идёт…</h2>' +
-        '<p>Доска заполнится автоматически, как только сборщик завершит первый проход.</p></div>';
-    }
     var zeroCall = f.turn === 'call' && !f.repo && !f.kind && !f.unread && !f.hidden;
-    return '<div class="empty">' + icon(zeroCall ? 'tick' : 'search', 32) +
-      '<h2>' + (zeroCall ? 'Сейчас никто не ждёт твоего ответа' : 'Карточек не найдено') + '</h2>' +
-      '<p>' + (zeroCall ? 'Свою работу можно разобрать отдельно.' : 'Попробуй снять один из фильтров.') + '</p>' +
-      (zeroCall ? control('turn', 'branch', 'Своя работа', 'mine') : control('home', 'reset', 'Сбросить фильтры')) +
-    '</div>';
+    return {
+      html: '<div class="empty">' + icon(zeroCall ? 'tick' : 'search', 32) +
+        '<h2>' + (zeroCall ? 'Сейчас никто не ждёт твоего ответа' : 'Карточек не найдено') + '</h2>' +
+        '<p>' + (zeroCall ? 'Свою работу можно разобрать отдельно.' : 'Попробуй снять один из фильтров.') + '</p>' +
+        (zeroCall ? control('turn', 'branch', 'Своя работа', 'mine') : control('home', 'reset', 'Сбросить фильтры')) +
+      '</div>',
+      navItems: navItems
+    };
   }
 
   if (f.hidden && !boardView.sortTime) {
@@ -580,27 +632,35 @@ function renderList(r) {
       ['До нового события', function (c) { return c.hidden === 'mute'; }],
       ['Навсегда', function (c) { return c.hidden === 'forever'; }]
     ];
-    return groups.map(function (spec) {
+    var hidHtml = groups.map(function (spec) {
       var items = r.list.filter(spec[1]);
       if (!items.length) return '';
       return '<section class="searchgroup"><h2>' + esc(spec[0]) + ' ' + countBadge(items.length) +
-        '</h2>' + items.map(function (c) { return renderRow(c, false, dupMap, labeller); }).join('') +
+        '</h2>' + items.map(function (c) {
+          navItems.push(c);
+          return renderRow(c, false, dupMap, labeller);
+        }).join('') +
         '</section>';
     }).join('');
+    return { html: hidHtml, navItems: navItems };
   }
 
   if (boardView.sortTime) {
-    return '<div class="flatlist">' +
-      r.list.map(function (c) { return renderRow(c, false, dupMap, labeller); }).join('') +
+    var flatHtml = '<div class="flatlist">' +
+      r.list.map(function (c) {
+        navItems.push(c);
+        return renderRow(c, false, dupMap, labeller);
+      }).join('') +
       renderOrphansSection(orphans) +
     '</div>';
+    return { html: flatHtml, navItems: navItems };
   }
 
   var sections = TURN_KEYS.map(function (k) {
     var matches = r.list.filter(function (c) { return itemBucket(c) === k; });
     if (!matches.length) return '';
     var meta = TURNS[k];
-    var open = f.turn === k ? true : !boardView.folded[k];
+    var open = !boardView.folded[k];
     return '<section class="group">' +
       '<button type="button" class="sectionhead" data-do="fold" data-val="' + esc(k) +
         '" aria-expanded="' + open + '">' +
@@ -608,16 +668,23 @@ function renderList(r) {
         esc(meta[0]) + ' ' + countBadge(matches.length) +
         icon(open ? 'down' : 'right', 15) +
       '</button>' +
-      (open ? groupRows(matches, dupMap, labeller) : '') +
+      (open ? buildBucketRowsHtml(matches, dupMap, labeller, navItems) : '') +
     '</section>';
   }).join('');
 
-  return sections + renderOrphansSection(orphans) +
-    '<div class="mobile-foot">' + esc(footBits().join(' · ')) + '</div>';
+  return {
+    html: sections + renderOrphansSection(orphans) +
+      '<div class="mobile-foot">' + esc(footBits().join(' · ')) + '</div>',
+    navItems: navItems
+  };
+}
+
+function renderList(r) {
+  return buildStreamView(r).html;
 }
 
 function renderMatrix() {
-  if (!state) {
+  if (!state || !state.generated) {
     return '<div class="matrix"><div class="empty">' + icon('clock', 32) +
       '<h2>Загружаю проекты…</h2></div></div>';
   }

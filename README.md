@@ -62,11 +62,13 @@ behind an explicit toggle.
   instead of disappearing.
 
 The tab icon is the part of this you see most: a blue octopus when nobody is
-waiting on you, an orange one when somebody is. Only **waiting on you** cards
-count: your own pull request that nobody is reviewing sits under **your work**
-on the board and does not colour the tab — the same rule as
-Telegram. The count sits in the page
-title, for when the tab strip is too narrow to show an icon clearly.
+waiting on you, an orange one when somebody is. By default only **waiting on
+you** cards count, while your own unreviewed pull requests and red builds sit
+under **your work** and do not colour the tab — the same rule as Telegram
+(switching `notify_own_work` on in `/settings` counts your own work as
+**waiting on you** across the board, the tab icon and Telegram together). The
+count sits in the page title, for when the tab strip is too narrow to show an
+icon clearly.
 
 Anything can be quietened, in three ways that promise different things:
 
