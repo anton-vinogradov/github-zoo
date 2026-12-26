@@ -176,6 +176,12 @@ function ago(ts) {
   return days(sec / 86400) + ' назад';
 }
 
+function ageDays(ts, fallbackDays) {
+  if (ts) return Math.max(0, (Date.now() / 1000 - ts) / 86400);
+  if (fallbackDays !== undefined && fallbackDays !== null) return Math.max(0, Number(fallbackDays));
+  return 0;
+}
+
 function when(ts) {
   if (!ts) return '—';
   var d = new Date(ts * 1000);
@@ -316,12 +322,23 @@ function inScope(item, f) {
     (!f.unread || Boolean(v.unread));
 }
 
+function itemSortTimestamp(item) {
+  var v = (item && item.verdict) || {};
+  var bucket = itemBucket(item);
+  if (bucket === 'done') return item.closed_at || v.waiting_since || item.updated || 0;
+  if (bucket === 'archive') {
+    if (item.updated) return item.updated;
+    if (v.abandoned_days !== undefined && v.abandoned_days !== null) {
+      return Date.now() / 1000 - v.abandoned_days * 86400;
+    }
+    return v.waiting_since || 0;
+  }
+  return v.waiting_since || item.updated || 0;
+}
+
 function sortByRecency(list) {
   return list.slice().sort(function (a, b) {
-    var va = a.verdict || {}, vb = b.verdict || {};
-    var ta = a.closed_at || va.waiting_since || a.updated || 0;
-    var tb = b.closed_at || vb.waiting_since || b.updated || 0;
-    return tb - ta;
+    return itemSortTimestamp(b) - itemSortTimestamp(a);
   });
 }
 

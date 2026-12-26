@@ -385,7 +385,7 @@ def test_delayed_snooze_response_does_not_close_newly_selected_card():
 
 def test_settings_signals_stale_rotting_notifications_and_archive_inactivity():
     got = run_js("""
-      const now = 1785600000;
+      const now = Math.floor(Date.now() / 1000);
       const rottingItem = {
         id: 'o/r#10', kind: 'pr', repo: 'o/r', number: 10, title: 'Rotting', author: 'alex',
         updated: now - 35 * 86400,
@@ -505,3 +505,126 @@ def test_background_refresh_under_unread_filter_keeps_open_card_and_hidden_searc
     assert got["selectedAfterBg"] == "me/r#10"
     assert "вне текущих фильтров" in got["panelAfterBg"]
     assert "feat-12 → main" not in got["hiddenSearchHtml"]
+
+
+def test_clearing_search_after_hiding_or_restoring_card_drops_stale_before_search_selection():
+    got = run_js("""
+      const now = Math.floor(Date.now() / 1000);
+      nextStateReply = {
+        generated: now,
+        login: 'me',
+        items: [
+          { id: 'demo-zoo/ignite#271', kind: 'pr', repo: 'demo-zoo/ignite', number: 271, title: 'Target', author: 'alex',
+            verdict: { turn: 'you', calling: true, priority: 80, reasons: [{ code: 'requested', text: 'ревью', weight: 50 }] } },
+          { id: 'demo-zoo/ignite#13947', kind: 'pr', repo: 'demo-zoo/ignite', number: 13947, title: 'Neighbor', author: 'alex',
+            verdict: { turn: 'you', calling: true, priority: 70, reasons: [{ code: 'threads', text: 'тред', weight: 40 }] } },
+          { id: 'demo-zoo/ignite#387', kind: 'pr', repo: 'demo-zoo/ignite', number: 387, title: 'Snoozed', author: 'alex',
+            hidden: 'snooze', hidden_until: now + 3600,
+            verdict: { turn: 'them', calling: false, priority: -1, reasons: [{ code: 'reviewed', text: 'ждём', weight: 8 }] } },
+        ],
+        summary: { calling: 2, you: 2, them: 1 }
+      };
+      bootWiring('http://zoo.local/');
+      await new Promise(r => setImmediate(r));
+
+      // 1. Select #271 in queue, scroll to 180, search #271, mute forever, clear search:
+      getEl('main').scrollTop = 180;
+      sandbox.selectItem('demo-zoo/ignite#271');
+      sandbox.changeQuery('#271');
+      sandbox.selectItem('demo-zoo/ignite#271');
+      sandbox.onAction('do-mute', 'demo-zoo/ignite#271|1');
+      nextStateReply.items[0].hidden = 'forever';
+      pendingFetches.pop().resolve({ json: () => Promise.resolve({ ok: true }) });
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      sandbox.changeQuery('');
+      const afterMuteClear = {
+        selectedId: sandbox.boardView.selectedId,
+        hash: locationObj.hash,
+        scroll: getEl('main').scrollTop,
+        hiddenFilter: sandbox.boardView.filters.hidden,
+      };
+
+      // 2. Reverse: in Скрытые, select #387, search #387, restore (#387 -> unhidden), clear search:
+      sandbox.onAction('hidden', '');
+      sandbox.selectItem('demo-zoo/ignite#387');
+      sandbox.changeQuery('#387');
+      sandbox.selectItem('demo-zoo/ignite#387');
+      sandbox.onAction('restore', 'demo-zoo/ignite#387');
+      delete nextStateReply.items[2].hidden;
+      pendingFetches.pop().resolve({ json: () => Promise.resolve({ ok: true }) });
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      sandbox.changeQuery('');
+      const afterRestoreClear = {
+        selectedId: sandbox.boardView.selectedId,
+        hash: locationObj.hash,
+        hiddenFilter: sandbox.boardView.filters.hidden,
+      };
+
+      // 3. Preserving unrelated card: select #13947 in queue, search #387, snooze #387, clear search:
+      sandbox.onAction('home', '');
+      sandbox.selectItem('demo-zoo/ignite#13947');
+      sandbox.changeQuery('#387');
+      sandbox.selectItem('demo-zoo/ignite#387');
+      sandbox.onAction('do-snooze', 'demo-zoo/ignite#387|24');
+      nextStateReply.items[2].hidden = 'snooze';
+      pendingFetches.pop().resolve({ json: () => Promise.resolve({ ok: true }) });
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      sandbox.changeQuery('');
+      const afterOtherSnoozeClear = {
+        selectedId: sandbox.boardView.selectedId,
+        hash: locationObj.hash,
+      };
+
+      return { afterMuteClear, afterRestoreClear, afterOtherSnoozeClear };
+    """)
+    assert got["afterMuteClear"]["selectedId"] == "demo-zoo/ignite#13947"
+    assert got["afterMuteClear"]["hash"] == ""
+    assert got["afterMuteClear"]["scroll"] == 180
+    assert got["afterMuteClear"]["hiddenFilter"] is False
+    assert got["afterRestoreClear"]["selectedId"] == "demo-zoo/ignite#271"
+    assert got["afterRestoreClear"]["hash"] == "#hidden=1"
+    assert got["afterRestoreClear"]["hiddenFilter"] is True
+    assert got["afterOtherSnoozeClear"]["selectedId"] == "demo-zoo/ignite#13947"
+    assert "card=demo-zoo%2Fignite%2313947" in got["afterOtherSnoozeClear"]["hash"]
+
+
+def test_archive_time_sort_and_detail_use_raw_activity_timestamp_consistently():
+    got = run_js("""
+      const now = Math.floor(Date.now() / 1000);
+      const mk = (num, actDays, waitDays) => ({
+        id: 'o/r#' + num, kind: 'pr', repo: 'o/r', number: num, title: 'Arc ' + num, author: 'alex',
+        updated: now - actDays * 86400,
+        verdict: {
+          turn: 'archive',
+          would_be: 'them',
+          waiting_since: now - waitDays * 86400,
+          waiting_days: waitDays,
+          abandoned_days: Math.round(actDays),
+          priority: 1,
+          reasons: [{ code: 'reviewed', text: 'ждём автора', weight: 8 }]
+        }
+      });
+      const items = [mk(1, 45.8, 45.8), mk(2, 50, 120), mk(3, 80, 80)];
+      nextStateReply = { generated: now, login: 'me', items, summary: { archive: 3 } };
+      bootWiring('http://zoo.local/#turn=archive&sort=time');
+      await new Promise(r => setImmediate(r));
+      const r = sandbox.computeResults();
+      return {
+        sortedIds: r.list.map(c => c.id),
+        rowTimes: r.list.map(c => sandbox.rowTimeHtml(c, false)),
+        detail45: sandbox.renderDetail(items[0], r.list, false, true),
+        detail50: sandbox.renderDetail(items[1], r.list, false, true),
+      };
+    """)
+    assert got["sortedIds"] == ["o/r#1", "o/r#2", "o/r#3"]
+    assert ">1 месяц<" in got["rowTimes"][0]
+    assert ">2 месяца<" in got["rowTimes"][1]
+    assert ">3 месяца<" in got["rowTimes"][2]
+    assert "<dt>Без активности</dt><dd>1 месяц" in got["detail45"]
+    assert "<dt>Активность</dt><dd>1 месяц назад</dd>" in got["detail45"]
+    assert "Ход ждёт" not in got["detail45"]
+    assert "<dt>Без активности</dt><dd>2 месяца" in got["detail50"]
+    assert "<dt>Ход ждёт</dt><dd>4 месяца" in got["detail50"]

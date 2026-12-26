@@ -251,7 +251,7 @@ a:hover { text-decoration: underline; }
 :where(.board-app) .btn.flat { border: 0; color: var(--dim); }
 :where(.board-app) .btn.small { padding: 5px 8px; min-height: 28px; font-size: 12.5px; }
 
-:is(#main, #panel, dialog, .railbody) {
+:is(#main, #panel, dialog, .railbody, #tips) {
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
   overscroll-behavior: contain;
@@ -365,6 +365,8 @@ kbd {
   top: calc(100% + 8px);
   left: 0;
   width: 100%;
+  max-height: max(96px, calc(100dvh - var(--header) - 16px));
+  overflow-y: auto;
   box-shadow: var(--shadow);
   border: 1px solid var(--line);
   border-radius: 13px;

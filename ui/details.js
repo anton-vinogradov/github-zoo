@@ -206,17 +206,20 @@ function renderDetail(item, navItems, isNarrow, inCurrentScope) {
   if (bucket === 'done') {
     ddWait = ago(item.closed_at || v.waiting_since) + ' (' + when(item.closed_at || v.waiting_since) + ')';
   } else if (bucket === 'archive') {
-    var idleDays = v.abandoned_days !== undefined && v.abandoned_days !== null
-      ? v.abandoned_days
-      : (item.updated ? Math.max(0, (Date.now() / 1000 - item.updated) / 86400) : 0);
+    var idleDays = ageDays(item.updated, v.abandoned_days);
     ddWait = days(idleDays) + (item.updated ? ' (с ' + when(item.updated) + ')' : '');
-    if (v.waiting_since && v.waiting_days !== undefined && Math.floor(v.waiting_days) !== Math.floor(idleDays)) {
+    var waitDays = ageDays(v.waiting_since, v.waiting_days);
+    var separateTurnSince = (item.updated && v.waiting_since)
+      ? Math.abs(item.updated - v.waiting_since) >= 86400
+      : Boolean(v.waiting_since && Math.abs(waitDays - idleDays) >= 1);
+    if (separateTurnSince) {
       extraTurnWaitRow = '<dt>Ход ждёт</dt><dd>' +
-        esc(days(v.waiting_days || 0) + ' (с ' + when(v.waiting_since) + ')') + '</dd>';
+        esc(days(waitDays) + ' (с ' + when(v.waiting_since) + ')') + '</dd>';
     }
   } else {
     var pressureNote = v.stale ? ' · залежалось' : v.rotting ? ' · протух' : '';
-    ddWait = days(v.waiting_days || 0) +
+    var curWaitDays = ageDays(v.waiting_since || item.updated, v.waiting_days);
+    ddWait = days(curWaitDays) +
       (v.waiting_since ? ' (с ' + when(v.waiting_since) + ')' : '') +
       pressureNote;
   }

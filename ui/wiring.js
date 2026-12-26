@@ -434,7 +434,7 @@ function closeItem() {
 /* ---------- dialogs & live server actions ---------- */
 
 function showDialog(title, html) {
-  modalEl.innerHTML = '<div class="dlgtitle"><h2>' + esc(title) + '</h2>' +
+  modalEl.innerHTML = '<div class="dlgtitle"><h2 id="modal-title">' + esc(title) + '</h2>' +
     icoBtn('dismiss', 'x', 'Закрыть') + '</div><div class="dlgcontent">' + html + '</div>';
   modalEl.showModal();
 }
@@ -516,6 +516,15 @@ function runServerAction(path, body, okText, closeCardAfter) {
     if (r && r.ok) {
       toast(okText);
       return load({ background: true }).then(function () {
+        if (closeCardAfter && actionItemId && boardView.beforeSearch &&
+            boardView.beforeSearch.selectedId === actionItemId) {
+          var pf = boardView.beforeSearch.filters || boardView.filters;
+          var updated = findItemById(actionItemId);
+          if (!updated || Boolean(updated.hidden) !== Boolean(pf.hidden) || !inScope(updated, pf)) {
+            boardView.beforeSearch.selectedId = null;
+            boardView.beforeSearch.pinCard = false;
+          }
+        }
         var stillSelected = Boolean(
           closeCardAfter &&
           actionItemId &&
@@ -599,10 +608,19 @@ function changeQuery(val) {
       boardView.filters = prior.filters;
       boardView.returnToProjects = Boolean(prior.returnToProjects);
     }
+    var nextSelected = isNarrow() ? null : prior.selectedId;
+    var nextPin = isNarrow() ? false : Boolean(prior.pinCard);
+    if (nextSelected) {
+      var priorItem = findItemById(nextSelected);
+      if (!priorItem || Boolean(priorItem.hidden) !== Boolean(boardView.filters.hidden)) {
+        nextSelected = null;
+        nextPin = false;
+      }
+    }
     boardView.mode = prior.mode;
-    boardView.selectedId = isNarrow() ? null : prior.selectedId;
+    boardView.selectedId = nextSelected;
     boardView.missingCardId = isNarrow() ? null : (prior.missingCardId || null);
-    pinCardInUrl = isNarrow() ? false : Boolean(prior.pinCard);
+    pinCardInUrl = nextPin;
     boardView.beforeSearch = null;
     boardView.query = '';
     inputEl.value = '';
@@ -945,6 +963,13 @@ function wireEvents() {
       if (idx >= 0) matches[idx].classList.remove('pick');
       matches[next].classList.add('pick');
       matches[next].scrollIntoView({ block: 'center' });
+      if (statusEl) {
+        var pickedItem = findItemById(matches[next].getAttribute('data-val'));
+        if (pickedItem) {
+          statusEl.textContent = (next + 1) + ' из ' + matches.length + ': #' +
+            pickedItem.number + ' ' + (pickedItem.title || '');
+        }
+      }
       return;
     }
     if (e.key === 'Enter' && (idx >= 0 || matches.length === 1)) {
