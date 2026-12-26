@@ -231,10 +231,13 @@ def test_cached_open_pull_request_keeps_light_branches_without_detail_query():
         "updatedAt": updated_iso, "author": {"login": "me"},
         "repository": {"nameWithOwner": "apache/ignite", "isPrivate": False},
     }
+    detail_queries = []
 
     class Client:
         def graphql(self, query, variables=None):
-            assert "pullRequest(number:" not in query
+            if "pullRequest(number:" in query:
+                detail_queries.append(query)
+                return {}
             if variables and "involves:me is:open" in variables.get("query", ""):
                 return {"search": {"nodes": [open_pr]}}
             if "type: DISCUSSION" in query:
@@ -255,8 +258,11 @@ def test_cached_open_pull_request_keeps_light_branches_without_detail_query():
         },
     }
     cfg = {"watch_forks": False, "watch_stars": False, "done_days": 0}
-    got = collect.collect(Client(), "me", cfg, cache)["items"]["apache/ignite#13938"]
+    result = collect.collect(Client(), "me", cfg, cache)
+    got = result["items"]["apache/ignite#13938"]
 
+    assert detail_queries == []
+    assert result["warnings"] == []
     assert (got["base_ref"], got["head_ref"]) == ("ignite-2.17", "ignite-29339-backport")
     assert got["ci"]["state"] == "SUCCESS"
 
@@ -270,10 +276,13 @@ def test_closed_pull_request_keeps_light_branches():
         "updatedAt": updated_iso, "mergedAt": updated_iso, "author": {"login": "alex"},
         "repository": {"nameWithOwner": "apache/ignite", "isPrivate": False},
     }
+    detail_queries = []
 
     class Client:
         def graphql(self, query, variables=None):
-            assert "pullRequest(number:" not in query
+            if "pullRequest(number:" in query:
+                detail_queries.append(query)
+                return {}
             if variables and "is:closed" in variables.get("query", ""):
                 return {"search": {"nodes": [closed_pr]}}
             if "type: DISCUSSION" in query:
@@ -285,8 +294,11 @@ def test_closed_pull_request_keeps_light_branches():
 
     cache = {"_repos": [], "_repos_at": collect.now()}
     cfg = {"watch_forks": False, "watch_stars": False, "done_days": 7}
-    got = collect.collect(Client(), "me", cfg, cache)["items"]["apache/ignite#13897"]
+    result = collect.collect(Client(), "me", cfg, cache)
+    got = result["items"]["apache/ignite#13897"]
 
+    assert detail_queries == []
+    assert result["warnings"] == []
     assert (got["base_ref"], got["head_ref"]) == ("master", "ignite-29339")
     assert got["threads"] == []
 
